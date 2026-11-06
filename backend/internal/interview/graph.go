@@ -56,9 +56,6 @@ type InterviewState struct {
 	FollowUpRound int `json:"follow_up_round"`
 	// FollowUpBudgetLeft 全场追问剩余预算（跨请求持久，创建时从 config_snapshot 初始化）。
 	FollowUpBudgetLeft int `json:"follow_up_budget_left"`
-	// ResponseID 当前主问题链的 Responses API 续聊游标；为空表示不传
-	// WithHeadPreviousResponseID（fake 模型等无该字段的场景）。
-	ResponseID string `json:"response_id,omitempty"`
 }
 
 // answerPayload 是一轮用户回答（ResumeWithData 的 data）。
@@ -485,7 +482,7 @@ func (dep graphDeps) currentQuestion(ctx context.Context, state *InterviewState)
 
 // gradeAnswer 节点：skip=true 不调 LLM（首答结算 C / 追问中保持链最高等级）；
 // 首答与追问轮都拼完整题目上下文：追问轮不能只传新回答、靠 previous_response_id
-// 续上下文，上游不支持该参数（详见 gradeWithModel 里的说明）。
+// 续上下文，评分器指令与题面必须每轮自带（详见 gradeWithModel 里的说明）。
 // 输出 {grade, followUp} JSON；解析失败按契约修复模式重试一次。
 func (dep graphDeps) gradeAnswer(ctx context.Context, in string) (string, error) {
 	var payload answerPayload
@@ -542,60 +539,60 @@ func (dep graphDeps) settleSkipGrade(ctx context.Context, state *InterviewState,
 }
 
 // gradeWithModel 调 LLM 评分并回写当前行（user_answer + 原始评分；链级 clamp 由
-// decide_follow_up 统一处理）。响应 id 从 ResponseMeta.OpenAIExtension.ID 取，
-// fake 模型等没有该字段时容错为空（空则不传 WithHeadPreviousResponseID）。
+// decide_follow_up 统一处理）。评分不靠 previous_response_id 续上下文：eino-ext 只要传
+// WithHeadPreviousResponseID 就会把该字段发出（并非上游忽略），真正原因是 Responses 协议
+// 语义本身不保证续上下文，详见函数内说明。
+// 坑点：MinMax previous_response_id 请求中暂不支持该参数，传入后将被忽略，响应中固定返回 null。
 func (dep graphDeps) gradeWithModel(ctx context.Context, state *InterviewState, row Question, payload answerPayload) (gradeResult, error) {
-	var msgs []*schema.AgenticMessage
-	if state.FollowUpRound <= 0 {
-		system, err := renderPrompt(dep.tmpl, "grading.tmpl")
-		if err != nil {
-			return gradeResult{}, err
-		}
-		must, bonus := dep.repo.ExtraFields(row.Extra)
-		questionCtx, err := json.Marshal(gradingContext{
-			Question:       row.Question,
-			Label:          labelNames[row.Label],
-			StandardAnswer: row.StandardAnswer,
-			MustPoints:     must,
-			BonusPoints:    bonus,
-		})
-		if err != nil {
-			return gradeResult{}, fmt.Errorf("interview: marshal grading context: %w", err)
-		}
-		msgs = []*schema.AgenticMessage{
-			schema.SystemAgenticMessage(system),
-			schema.UserAgenticMessage(string(questionCtx)),
-			schema.UserAgenticMessage(payload.Answer),
-		}
-	} else {
-		// 追问轮：同样带上评分 system prompt 与题目上下文。
-		//
-		// 不能只靠 previous_response_id 续上下文：上游（MiniMax 的 Responses 兼容端点）
-		// 不支持该参数，会被静默忽略 —— 模型收不到「你是评分器」的 system 指令，
-		// 把用户答案当成聊天请求，返回一段技术方案而不是评分 JSON（2026-11-05 实测）。
-		// 上下文一律自带，所有上游行为一致。
-		system, err := renderPrompt(dep.tmpl, "grading.tmpl")
-		if err != nil {
-			return gradeResult{}, err
-		}
-		must, bonus := dep.repo.ExtraFields(row.Extra)
-		questionCtx, err := json.Marshal(gradingContext{
-			Question:       row.Question,
-			Label:          labelNames[row.Label],
-			StandardAnswer: row.StandardAnswer,
-			MustPoints:     must,
-			BonusPoints:    bonus,
-		})
-		if err != nil {
-			return gradeResult{}, fmt.Errorf("interview: marshal grading context: %w", err)
-		}
-		msgs = []*schema.AgenticMessage{
-			schema.SystemAgenticMessage(system),
-			schema.UserAgenticMessage(string(questionCtx)),
-			schema.UserAgenticMessage(payload.Answer),
-		}
+	// 首答与追问轮都自带完整评分上下文（system prompt + 题目 + 用户回答），不再分叉。
+	//
+	// 不能“只发用户答案 + previous_response_id 让服务端续上下文”——这与上游是不是 MiniMax 无关，
+	// 而是 Responses 协议本身的规定（2026-11-05 那次追问评分 500 曾误记成“上游静默
+	// 忽略 previous_response_id”；实际 eino-ext 传 WithHeadPreviousResponseID 就会发出该字段）：
+	//   1. instructions 不继承：previous_response_id 不会带上上一轮的 system/instructions（OpenAI
+	//      官方明文），评分器指令必须每轮自带，否则模型把答案当聊天请求返回散文→ invalid grade ""。
+	//   2. 引用前必须 store：本项目没开 auto-cache、也没传 WithResponsesStore(true)，首轮评分响应
+	//      并未 store，其 resp id 不可被 previous_response_id 引用（eino option 注释：“must be cached”）。
+	//   3. 续到的上下文里也没有追问本身：previous_response_id 复用的是主问题那轮的评分响应，
+	//      其上下文不含追问题干与考点，本就评不了追问。
+	// 因此评分一律自带完整上下文，跨上游行为一致；这里不向模型传 previous_response_id。
+	system, err := renderPrompt(dep.tmpl, "grading.tmpl")
+	if err != nil {
+		return gradeResult{}, err
 	}
-
+	mainID := row.ID
+	if row.ParentID != nil {
+		mainID = *row.ParentID
+	}
+	chain, err := dep.repo.QuestionChain(ctx, state.InterviewID, mainID)
+	if err != nil {
+		return gradeResult{}, fmt.Errorf("interview: load question chain for grading: %w", err)
+	}
+	if len(chain) == 0 {
+		return gradeResult{}, fmt.Errorf("interview: empty question chain for main question %d", mainID)
+	}
+	main := chain[0]
+	must, bonus := dep.repo.ExtraFields(main.Extra)
+	msgs, err := buildGradingMessages(system, gradingContext{
+		Question:       main.Question,
+		Label:          labelNames[main.Label],
+		StandardAnswer: main.StandardAnswer,
+		MustPoints:     must,
+		BonusPoints:    bonus,
+	}, chain, row, payload.Answer)
+	if err != nil {
+		return gradeResult{}, err
+	}
+	logging.WithFields(logging.Fields{
+		"interview_id":     state.InterviewID,
+		"question_id":      row.ID,
+		"main_question_id": mainID,
+		"follow_up_round":  state.FollowUpRound,
+		"message_count":    len(msgs),
+		"history_turns":    len(msgs)/2 - 1,
+	}).Info("interview: grade request assembled from question chain")
+	// TODO: record provider prompt-cache usage here when the model adapter exposes
+	// cached/prompt token counters, then verify prefix hits in live integration.
 	resp, err := dep.cm.Generate(ctx, msgs)
 	if err != nil {
 		return gradeResult{}, fmt.Errorf("interview: grade llm call: %w", err)
@@ -609,7 +606,6 @@ func (dep graphDeps) gradeWithModel(ctx context.Context, state *InterviewState, 
 			"interview_id":    state.InterviewID,
 			"question_id":     row.ID,
 			"follow_up_round": state.FollowUpRound,
-			"has_response_id": state.ResponseID != "",
 			"raw_output":      truncateForLog(content, 500),
 			"parse_error":     parseErr.Error(),
 		}).Warn("interview: grade output invalid, retrying with repair prompt")
@@ -633,9 +629,15 @@ func (dep graphDeps) gradeWithModel(ctx context.Context, state *InterviewState, 
 		}
 		resp = retryResp
 	}
-	if id := responseID(resp); id != "" {
-		state.ResponseID = id
-	}
+	logging.WithFields(logging.Fields{
+		"interview_id":     state.InterviewID,
+		"question_id":      row.ID,
+		"follow_up_round":  state.FollowUpRound,
+		"grade":            res.Grade,
+		"has_follow_up":    res.FollowUp != "",
+		"response_chars":   len(content),
+		"repair_attempted": parseErr != nil,
+	}).Info("interview: grade model response parsed")
 	if err := dep.repo.UpdateAnswer(ctx, row.ID, payload.Answer, string(res.Grade)); err != nil {
 		return gradeResult{}, err
 	}
@@ -690,14 +692,6 @@ func repairGradeMessages(messages []*schema.AgenticMessage, invalidContent strin
 	)
 }
 
-// responseID 从 Responses 响应中取 response id；无该扩展（如 fake 模型）返回空串。
-func responseID(msg *schema.AgenticMessage) string {
-	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.OpenAIExtension == nil {
-		return ""
-	}
-	return msg.ResponseMeta.OpenAIExtension.ID
-}
-
 // ---- decide_follow_up ----
 
 // decideFollowUp 节点：纯规则（非 LLM）。四条件（followUp 为空 / grade≥A / 轮次到
@@ -705,7 +699,7 @@ func responseID(msg *schema.AgenticMessage) string {
 // 每次回答只执行一次，写库安全（见速查表「已知坑 3」）。
 //
 // 不追问分支：clamp 主问题链最终等级（只升不降）回写主问题行与最后一行，Index+1、
-// 轮次归零、ResponseID 清空；Index≥N（N = 实际主问题行数）转总评，否则回提问节点。
+// 轮次归零；Index≥N（N = 实际主问题行数）转总评，否则回提问节点。
 // 追问分支：InsertFollowUp（parent_id = 主问题 id，契约 §7）、预算-1、轮次+1。
 func (dep graphDeps) decideFollowUp(ctx context.Context, in string) (string, error) {
 	var res gradeResult
@@ -772,7 +766,6 @@ func (dep graphDeps) decideFollowUp(ctx context.Context, in string) (string, err
 		}
 		state.Index++
 		state.FollowUpRound = 0
-		state.ResponseID = ""
 		if state.Index >= len(mains) {
 			decision.Route = routeReview
 		}

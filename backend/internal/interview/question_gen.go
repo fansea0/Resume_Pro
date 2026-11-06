@@ -62,7 +62,7 @@ func NewQuestionGenerator(cm ResponsesModel, maxRetries int) *QuestionGenerator 
 
 // labelNames 把标签映射为 prompt 中的中文说明。
 var labelNames = map[QuestionLabel]string{
-	LabelOctopus:   "八股/基础题（Go 基础、数据库、Redis）",
+	LabelOctopus:   "八股/基础题（操作系统、计算机网络、MySQL、Redis、语言基础）",
 	LabelAlgorithm: "算法题",
 	LabelProject:   "项目深挖题",
 }
