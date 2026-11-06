@@ -237,9 +237,13 @@ func buildInterviewService(db *sqlx.DB, llmConfig llm.Config, logger logging.Log
 
 	// 生题一次输出 N 道题（12 题正文约 2k token），评分单次秒级。
 	// 思考档位修正为 reasoning.effort 后不再需要为隐藏思考预留 150s，留 90s 兜底
-	// 高推理档位与网络抖动即可。
+	// 高推理档位与网络抖动即可。开启 web_search 时服务端要多轮检索，单次请求耗时
+	// 显著变长，生题超时放宽到 180s（评分/追问链路不带搜索，维持 90s）。
 	interviewConfig := llmConfig
 	interviewConfig.Timeout = 90 * time.Second
+	if llmConfig.InterviewWebSearch {
+		interviewConfig.Timeout = 180 * time.Second
+	}
 	questionModel, err := llm.NewResponsesModel(interviewConfig)
 	if err != nil {
 		if appEnv == "production" {
@@ -258,12 +262,16 @@ func buildInterviewService(db *sqlx.DB, llmConfig llm.Config, logger logging.Log
 	}
 
 	repo := interview.NewRepository(db)
-	gen := interview.NewQuestionGenerator(questionModel, llmConfig.MaxRetries)
+	gen := interview.NewQuestionGenerator(questionModel, llmConfig.MaxRetries,
+		llmConfig.InterviewWebSearch, llm.WebSearchCallOptions(llmConfig.InterviewWebSearch)...)
 	graph, err := interview.BuildGraph(repo, responsesModel, redisStore)
 	if err != nil {
 		return nil, fmt.Errorf("build interview graph: %w", err)
 	}
-	logger.WithFields(logging.Fields{"redis": redisAddr}).Info("AI interview enabled")
+	logger.WithFields(logging.Fields{
+		"redis":      redisAddr,
+		"web_search": llmConfig.InterviewWebSearch,
+	}).Info("AI interview enabled")
 	return interview.NewService(repo, redisStore, gen, graph, interview.WithAudioHooks(audioHooks)), nil
 }
 

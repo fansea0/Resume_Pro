@@ -19,6 +19,7 @@ var (
 	ErrMissingAPIKey     = errors.New("OPENAI_API_KEY is required for AI features")
 	ErrInvalidMaxRetries = errors.New("AI_MAX_RETRIES must be an integer from 0 to 10")
 	ErrInvalidReasoning  = errors.New("AI_REASONING_EFFORT must be one of low, medium, high, xhigh, max")
+	ErrInvalidWebSearch  = errors.New("AI_INTERVIEW_WEB_SEARCH must be a boolean value")
 	defaultBaseURL       = "https://api.deepseek.com/v1"
 	defaultModel         = "deepseek-chat"
 	defaultMaxTokens     = 4096
@@ -49,6 +50,9 @@ type Config struct {
 	// ReasoningEffort is sent as the reasoning_effort request field. An empty
 	// value leaves the provider default untouched.
 	ReasoningEffort string
+	// InterviewWebSearch 声明 MiniMax Responses 服务端 web_search 工具（仅面试出题
+	// 链路使用；简历改写等其余调用方忽略该字段）。默认关闭。
+	InterviewWebSearch bool
 }
 
 func LoadConfigFromEnv() (Config, error) {
@@ -87,6 +91,13 @@ func LoadConfigFromEnv() (Config, error) {
 			return Config{}, fmt.Errorf("%w: %q", ErrInvalidReasoning, value)
 		}
 		cfg.ReasoningEffort = value
+	}
+	if value := strings.TrimSpace(os.Getenv("AI_INTERVIEW_WEB_SEARCH")); value != "" {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: %q", ErrInvalidWebSearch, value)
+		}
+		cfg.InterviewWebSearch = enabled
 	}
 
 	return cfg, nil

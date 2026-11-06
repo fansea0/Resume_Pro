@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -49,14 +50,22 @@ type QuestionGenerator struct {
 	cm         ResponsesModel
 	tmpl       *template.Template
 	maxRetries int
+	// webSearch 决定 system prompt 是否携带联网检索指引，与 callOptions 保持一致。
+	webSearch bool
+	// callOptions 追加到每次生题调用（含契约修复重试），用于声明服务端 web_search
+	// 工具等按配置启用的能力。
+	callOptions []model.Option
 }
 
 // NewQuestionGenerator 创建生题器；maxRetries > 0 时校验失败会追加纠正消息重试一次。
-func NewQuestionGenerator(cm ResponsesModel, maxRetries int) *QuestionGenerator {
+// webSearch 为 true 时 prompt 附带联网检索指引，callOptions 须配套传入声明工具的调用选项。
+func NewQuestionGenerator(cm ResponsesModel, maxRetries int, webSearch bool, callOptions ...model.Option) *QuestionGenerator {
 	return &QuestionGenerator{
-		cm:         cm,
-		tmpl:       template.Must(template.ParseFS(prompts.FS, "questions.tmpl")),
-		maxRetries: maxRetries,
+		cm:          cm,
+		tmpl:        template.Must(template.ParseFS(prompts.FS, "questions.tmpl")),
+		maxRetries:  maxRetries,
+		webSearch:   webSearch,
+		callOptions: callOptions,
 	}
 }
 
@@ -113,9 +122,11 @@ func (g *QuestionGenerator) buildMessages(resumeText string, jd *JDContext, cfg 
 	if err := g.tmpl.ExecuteTemplate(&system, "questions.tmpl", struct {
 		QuestionCount int
 		LabelCounts   []labelCount
+		WebSearch     bool
 	}{
 		QuestionCount: cfg.QuestionCount,
 		LabelCounts:   labelCountsForPrompt(cfg),
+		WebSearch:     g.webSearch,
 	}); err != nil {
 		return nil, fmt.Errorf("render question prompt: %w", err)
 	}
@@ -142,8 +153,10 @@ func (g *QuestionGenerator) GenerateQuestions(ctx context.Context, resumeText st
 	}
 
 	// 生题一次输出 N 道题（每题含标准答案、必答/加分点），默认 4096 token 会被截断，
-	// 显式给足空间（12 题约 5~7k token，8192 留有余量）。
-	response, err := g.cm.Generate(ctx, messages, model.WithMaxTokens(questionGenerationMaxTokens))
+	// 显式给足空间（12 题约 5~7k token，8192 留有余量）。配置启用的服务端工具等
+	// 附加选项在首次与修复重试调用中保持一致。
+	callOptions := append(slices.Clone(g.callOptions), model.WithMaxTokens(questionGenerationMaxTokens))
+	response, err := g.cm.Generate(ctx, messages, callOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("generate questions: %w", err)
 	}
@@ -154,7 +167,7 @@ func (g *QuestionGenerator) GenerateQuestions(ctx context.Context, resumeText st
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		retryResponse, retryErr := g.cm.Generate(ctx, repairQuestionMessages(messages, content, err), model.WithMaxTokens(questionGenerationMaxTokens))
+		retryResponse, retryErr := g.cm.Generate(ctx, repairQuestionMessages(messages, content, err), callOptions...)
 		if retryErr != nil {
 			return nil, fmt.Errorf("generate questions: %w", retryErr)
 		}
