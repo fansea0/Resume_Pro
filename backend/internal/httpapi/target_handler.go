@@ -96,7 +96,11 @@ func (h *targetHandler) update(context *gin.Context) {
 		writeError(context, http.StatusBadRequest, "company, position, requirements are required")
 		return
 	}
-	target, err := h.service.Update(context.Request.Context(), principal.TenantID, id, targetjob.UpdateInput(input))
+	target, err := h.service.Update(context.Request.Context(), principal.TenantID, id, targetjob.UpdateInput{
+		Company:      input.Company,
+		Position:     input.Position,
+		Requirements: input.Requirements,
+	})
 	if err != nil {
 		if errors.Is(err, targetjob.ErrValidation) {
 			writeError(context, http.StatusBadRequest, err.Error())

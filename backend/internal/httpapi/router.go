@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"resumepro/backend/internal/agentkey"
 	"resumepro/backend/internal/ai"
 	"resumepro/backend/internal/auth"
 	"resumepro/backend/internal/files"
@@ -33,6 +34,8 @@ type RouterConfig struct {
 	TargetJobService *targetjob.Service
 	// ResumesvcService owns resume mutation business logic.
 	ResumesvcService *resumesvc.Service
+	// AgentService enables API-key management and the versioned Agent API.
+	AgentService *agentkey.Service
 	// AIService is nil when AI features are disabled. The authenticated routes
 	// remain registered so callers receive an explicit 503 response.
 	AIService *ai.Service
@@ -79,6 +82,27 @@ func NewRouter(authRepository *auth.Repository, resumeRepository *resume.Reposit
 		router.POST("/api/dev/login", authHandler.developmentLogin)
 	}
 	router.GET("/api/auth/me", requireAuthentication(service), authHandler.me)
+	if config.AgentService != nil {
+		agentKeys := newAgentKeyHandler(config.AgentService)
+		agentManagement := router.Group("/api/agent")
+		agentManagement.Use(requireAuthentication(service))
+		agentManagement.POST("/keys", agentKeys.create)
+		agentManagement.GET("/keys", agentKeys.list)
+		agentManagement.DELETE("/keys/:id", agentKeys.revoke)
+		agentManagement.GET("/audit", agentKeys.audit)
+
+		agentHandler := newAgentAPIHandler(config.AgentService, resumeRepository, config.ResumesvcService, config.TargetJobService, config.FileStorage)
+		agentAPI := router.Group("/api/v1/agent")
+		agentAPI.Use(requireAgentAuthentication(config.AgentService), agentRequestMiddleware(config.AgentService))
+		agentAPI.GET("/workspace", agentHandler.workspace)
+		agentAPI.GET("/resumes", agentHandler.listResumes)
+		agentAPI.GET("/resumes/:id", agentHandler.getResume)
+		agentAPI.POST("/resumes", agentHandler.createResume)
+		agentAPI.PUT("/resumes/:id", agentHandler.updateResume)
+		agentAPI.GET("/target-jobs", agentHandler.listTargetJobs)
+		agentAPI.POST("/target-jobs", agentHandler.createTargetJob)
+		agentAPI.PUT("/target-jobs/:id", agentHandler.updateTargetJob)
+	}
 	if config.FileStorage != nil {
 		uploadHandler := newUploadHandler(config.FileStorage, resumeRepository)
 		router.POST("/api/uploads/avatar", requireAuthentication(service), uploadHandler.avatar)

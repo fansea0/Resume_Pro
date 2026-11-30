@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"resumepro/backend/internal/auth"
 	"resumepro/backend/internal/files"
@@ -62,10 +63,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*resume.Resume, e
 }
 
 type UpdateInput struct {
-	Principal  auth.Principal
-	Title      string
-	TemplateID string
-	Content    json.RawMessage
+	Principal         auth.Principal
+	Title             string
+	TemplateID        string
+	Content           json.RawMessage
+	ExpectedUpdatedAt *time.Time
 }
 
 func (s *Service) Update(ctx context.Context, explicitTenantID, id int64, in UpdateInput) (*resume.Resume, error) {
@@ -92,11 +94,12 @@ func (s *Service) Update(ctx context.Context, explicitTenantID, id int64, in Upd
 	}
 
 	item, err := s.repo.Update(ctx, tenantID, id, resume.UpdateInput{
-		TargetJobID: targetJobID,
-		AvatarOwner: avatarOwner(in.Principal),
-		Title:       in.Title,
-		TemplateID:  in.TemplateID,
-		Content:     string(in.Content),
+		TargetJobID:       targetJobID,
+		AvatarOwner:       avatarOwner(in.Principal),
+		Title:             in.Title,
+		TemplateID:        in.TemplateID,
+		Content:           string(in.Content),
+		ExpectedUpdatedAt: in.ExpectedUpdatedAt,
 	})
 	if err != nil {
 		if retainedNew && !isAvatarConflict(err) {

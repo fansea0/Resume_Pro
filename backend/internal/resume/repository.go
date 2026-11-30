@@ -18,6 +18,7 @@ var (
 	ErrAvatarKeyInUse    = errors.New("avatar storage key is already in use")
 	ErrAvatarKeyReserved = errors.New("avatar storage key is reserved by another upload")
 	ErrTargetJobNotFound = errors.New("target job not found or not owned by tenant")
+	ErrConflict          = errors.New("resume was updated by another request")
 )
 
 type Repository struct {
@@ -167,6 +168,9 @@ func (r *Repository) Update(ctx context.Context, tenantID, id int64, input Updat
 	}
 	if err != nil {
 		return Resume{}, err
+	}
+	if input.ExpectedUpdatedAt != nil && !current.UpdatedAt.Equal(*input.ExpectedUpdatedAt) {
+		return Resume{}, ErrConflict
 	}
 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO resume_versions (resume_id, tenant_id, title, template_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`, current.ID, tenantID, current.Title, current.TemplateID, current.Content, time.Now().UTC()); err != nil {

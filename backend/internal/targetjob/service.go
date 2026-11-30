@@ -23,7 +23,7 @@ func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 // NewServiceFromDB constructs a service directly from a database connection.
 func NewServiceFromDB(db *sqlx.DB) *Service { return NewService(NewRepository(db)) }
 
-func validate(in CreateInput) error {
+func validate(in UpdateInput) error {
 	requirements := strings.TrimSpace(in.Requirements)
 	if len(requirements) < minRequirementsLen {
 		return fmt.Errorf("%w: requirements must be at least %d characters after trim", ErrValidation, minRequirementsLen)
@@ -39,7 +39,7 @@ func validate(in CreateInput) error {
 
 func (s *Service) Create(ctx context.Context, tenantID int64, in CreateInput) (*TargetJob, error) {
 	in.Requirements = strings.TrimSpace(in.Requirements)
-	if err := validate(in); err != nil {
+	if err := validate(UpdateInput{Company: in.Company, Position: in.Position, Requirements: in.Requirements}); err != nil {
 		return nil, err
 	}
 	return s.repo.Create(ctx, tenantID, in)

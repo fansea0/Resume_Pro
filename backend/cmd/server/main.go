@@ -17,6 +17,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/sirupsen/logrus"
 
+	"resumepro/backend/internal/agentkey"
 	"resumepro/backend/internal/ai"
 	"resumepro/backend/internal/auth"
 	"resumepro/backend/internal/envfile"
@@ -158,6 +159,7 @@ func buildRouterConfig(db *sqlx.DB, resumeRepository *resume.Repository, logger 
 		AvatarDirectory:  avatarDirectory,
 		TargetJobService: targetJobService,
 		ResumesvcService: resumesvc.NewService(resumeRepository, fileStorage, targetJobService),
+		AgentService:     agentkey.NewService(agentkey.NewRepository(db)),
 	}
 
 	llmConfig, err := bootstrap.LoadConfig()

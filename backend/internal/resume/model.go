@@ -23,9 +23,10 @@ type CreateInput struct {
 }
 
 type UpdateInput struct {
-	TargetJobID *int64
-	AvatarOwner string
-	Title       string
-	TemplateID  string
-	Content     string
+	TargetJobID       *int64
+	AvatarOwner       string
+	Title             string
+	TemplateID        string
+	Content           string
+	ExpectedUpdatedAt *time.Time
 }

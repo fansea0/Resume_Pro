@@ -57,21 +57,30 @@ func (r *Repository) List(ctx context.Context, tenantID int64) ([]TargetJob, err
 }
 
 func (r *Repository) Update(ctx context.Context, tenantID, id int64, in UpdateInput) (*TargetJob, error) {
-	now := time.Now().UTC()
-	res, err := r.db.ExecContext(ctx, `
-		UPDATE target_jobs
-		SET company = ?, position = ?, requirements = ?, updated_at = ?
-		WHERE id = ? AND tenant_id = ?`,
-		in.Company, in.Position, in.Requirements, now, id, tenantID)
+	tx, err := store.BeginSQLiteWriteTx(ctx, r.db)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if rows == 0 {
+	defer func() { _ = tx.Rollback() }()
+
+	var current TargetJob
+	err = tx.GetContext(ctx, &current, `SELECT id, tenant_id, company, position, requirements, created_at, updated_at
+		FROM target_jobs WHERE id = ? AND tenant_id = ?`, id, tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if in.ExpectedUpdatedAt != nil && !current.UpdatedAt.Equal(*in.ExpectedUpdatedAt) {
+		return nil, ErrConflict
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE target_jobs SET company = ?, position = ?, requirements = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
+		in.Company, in.Position, in.Requirements, time.Now().UTC(), id, tenantID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return r.Get(ctx, tenantID, id)
 }

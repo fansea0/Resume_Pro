@@ -111,6 +111,52 @@ CREATE TABLE IF NOT EXISTS interview_questions (
   created_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_interview_questions_interview ON interview_questions(interview_id);
+CREATE TABLE IF NOT EXISTS agent_api_keys (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  prefix       TEXT NOT NULL UNIQUE,
+  secret_hash  TEXT NOT NULL,
+  scopes       TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+  expires_at   DATETIME NULL,
+  last_used_at DATETIME NULL,
+  revoked_at   DATETIME NULL,
+  created_at   DATETIME NOT NULL,
+  updated_at   DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_api_keys_tenant_status ON agent_api_keys(tenant_id, status);
+CREATE TABLE IF NOT EXISTS agent_audit_logs (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  api_key_id    INTEGER NULL REFERENCES agent_api_keys(id) ON DELETE SET NULL,
+  action        TEXT NOT NULL,
+  resource_type TEXT NOT NULL,
+  resource_id   INTEGER NULL,
+  result        TEXT NOT NULL CHECK (result IN ('success', 'rejected', 'failed')),
+  request_id    TEXT NOT NULL,
+  metadata      TEXT NOT NULL DEFAULT '{}',
+  created_at    DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_logs_tenant_created ON agent_audit_logs(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_logs_key_created ON agent_audit_logs(api_key_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_idempotency_keys (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id        INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  api_key_id       INTEGER NOT NULL REFERENCES agent_api_keys(id) ON DELETE CASCADE,
+  idempotency_key  TEXT NOT NULL,
+  method           TEXT NOT NULL,
+  path             TEXT NOT NULL,
+  request_hash     TEXT NOT NULL,
+  response_status  INTEGER NOT NULL DEFAULT 0,
+  response_body    TEXT NOT NULL DEFAULT '',
+  created_at       DATETIME NOT NULL,
+  expires_at       DATETIME NOT NULL,
+  UNIQUE (api_key_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_idempotency_keys_expires ON agent_idempotency_keys(expires_at);
 `
 
 // Migrate applies the application's idempotent SQLite schema migrations.

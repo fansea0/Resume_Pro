@@ -18,4 +18,9 @@ type CreateInput struct {
 	Requirements string
 }
 
-type UpdateInput = CreateInput
+type UpdateInput struct {
+	Company           string
+	Position          string
+	Requirements      string
+	ExpectedUpdatedAt *time.Time
+}
