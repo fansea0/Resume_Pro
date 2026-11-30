@@ -3,6 +3,7 @@
 .idea/
 .vscode/
 .worktrees/
+.qoder/
 
 # Local configuration and generated logs
 .env

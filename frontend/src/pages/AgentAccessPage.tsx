@@ -73,16 +73,43 @@ function statusTone(status: string) {
   return 'unknown';
 }
 
+function parseMetadata(metadata: unknown) {
+  if (typeof metadata !== 'string') return metadata;
+  try {
+    return JSON.parse(metadata) as unknown;
+  } catch {
+    return metadata;
+  }
+}
+
 function metadataSummary(metadata: unknown) {
-  if (metadata == null) return '无附加信息';
-  if (Array.isArray(metadata)) return `${metadata.length} 项列表摘要`;
-  if (typeof metadata === 'object') {
-    const fields = Object.keys(metadata as Record<string, unknown>);
+  const parsed = parseMetadata(metadata);
+  if (parsed == null) return '无附加信息';
+  if (Array.isArray(parsed)) return `${parsed.length} 项列表摘要`;
+  if (typeof parsed === 'object') {
+    const fields = Object.keys(parsed as Record<string, unknown>);
     if (fields.length === 0) return '空摘要';
     const visibleFields = fields.slice(0, 6).join('、');
     return `${fields.length} 个字段：${visibleFields}${fields.length > 6 ? '…' : ''}`;
   }
-  return typeof metadata === 'string' ? '1 个文本字段' : '1 个标量字段';
+  return typeof parsed === 'string' ? '1 个文本字段' : '1 个标量字段';
+}
+
+function safeMetadataSummary(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const summary = value.trim();
+  if (/-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----|(?:^|[^A-Za-z0-9_-])(?:sk|rk)-[A-Za-z0-9_-]{20,}|(?:^|[^A-Za-z0-9_-])rpa_[0-9a-fA-F]{12}_[A-Za-z0-9_-]+/.test(summary)) return '';
+  return summary.length > 500 ? `${summary.slice(0, 500)}…` : summary;
+}
+
+function auditSummaries(metadata: unknown) {
+  const parsed = parseMetadata(metadata);
+  if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const record = parsed as Record<string, unknown>;
+  return [
+    { label: '变更摘要', value: safeMetadataSummary(record.changeSummary) },
+    { label: '来源摘要', value: safeMetadataSummary(record.sourceSummary) },
+  ].filter((item) => item.value);
 }
 
 function errorMessage(error: unknown, fallback: string) {
@@ -418,7 +445,7 @@ export function AgentAccessPage() {
               <RefreshIcon />
             </button>
           </div>
-          <p className="agent-audit__description">仅展示最近 50 条记录；metadata 仅显示字段摘要，不展示正文。</p>
+          <p className="agent-audit__description">仅展示最近 50 条记录；metadata 仅展示变更与来源摘要，不展示简历正文。</p>
 
           {auditLoading ? (
             <p aria-live="polite" className="agent-panel__status">正在加载审计记录…</p>
@@ -445,7 +472,15 @@ export function AgentAccessPage() {
                     <div><dt>request_id</dt><dd><code>{item.requestId || '—'}</code></dd></div>
                     <div><dt>时间</dt><dd><time dateTime={item.createdAt}>{formatDate(item.createdAt)}</time></dd></div>
                   </dl>
-                  <p className="agent-audit__metadata"><span>metadata 摘要</span><code>{metadataSummary(item.metadata)}</code></p>
+                  {auditSummaries(item.metadata).length > 0 ? (
+                    <dl className="agent-audit__summaries">
+                      {auditSummaries(item.metadata).map((summary) => (
+                        <div key={summary.label}><dt>{summary.label}</dt><dd><code>{summary.value}</code></dd></div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="agent-audit__metadata"><span>metadata 摘要</span><code>{metadataSummary(item.metadata)}</code></p>
+                  )}
                 </li>
               ))}
             </ol>

@@ -3,6 +3,14 @@
     "goland": {
       "url": "http://127.0.0.1:64422/stream",
       "type": "http"
+    },
+    "resume-mcp": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["tools/resume-mcp/dist/server.js"],
+      "env": {
+        "RESUME_AGENT_BASE_URL": "http://127.0.0.1:8080"
+      }
     }
   }
 }

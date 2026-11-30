@@ -302,6 +302,10 @@ func (h *agentAPIHandler) decodeAgentResumeInput(context *gin.Context, update bo
 		writeAgentError(context, http.StatusBadRequest, "invalid resume input", nil)
 		return agentResumeInput{}, false
 	}
+	if containsAgentSensitiveResumeContent(input.Content) {
+		writeAgentError(context, http.StatusUnprocessableEntity, "content contains sensitive credentials", nil)
+		return agentResumeInput{}, false
+	}
 	return input, true
 }
 
@@ -312,6 +316,10 @@ func decodeAgentTargetJobInput(context *gin.Context, update bool) (agentTargetJo
 	}
 	if update && input.ExpectedUpdatedAt == nil || !validAgentSummaries(input.ChangeSummary, input.SourceSummary) {
 		writeAgentError(context, http.StatusBadRequest, "invalid target job input", nil)
+		return agentTargetJobInput{}, false
+	}
+	if containsAgentSensitiveContent(input.Company) || containsAgentSensitiveContent(input.Position) || containsAgentSensitiveContent(input.Requirements) {
+		writeAgentError(context, http.StatusUnprocessableEntity, "content contains sensitive credentials", nil)
 		return agentTargetJobInput{}, false
 	}
 	return input, true
