@@ -74,6 +74,7 @@ Never print, copy into chat, commit, or include the API key in `sourceSummary`, 
 - Every `POST`/`PUT` call made by the server generates one `Idempotency-Key`. Network retries inside that call reuse the same key.
 - Do not split one logical write into duplicate tool calls, and do not issue a second create because a response was slow or unclear.
 - If the MCP call itself times out or the process disconnects, first read the affected list/record to determine whether the mutation persisted. Only retry when you can establish that it did not; a new tool invocation may use a new idempotency key.
+- HTTP `5xx` responses are not retried automatically because a write may already have committed. Read the affected list/record first to confirm the persisted state before deciding whether another write is safe.
 
 ## Version conflicts
 

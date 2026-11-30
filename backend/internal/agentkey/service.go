@@ -166,27 +166,40 @@ func (s *Service) RunIdempotent(ctx context.Context, item APIKey, key, method, p
 		"module": "agent", "api_key_id": item.ID, "idempotency_found": err == nil, "response_status": existing.ResponseStatus, "response_bytes": len(existing.ResponseBody),
 	}).Debug("agent: lookup idempotency record")
 	if err == nil {
-		if existing.RequestHash != requestHash {
-			return IdempotentResult{}, ErrIdempotencyConflict
-		}
-		if existing.ResponseStatus == 0 {
-			return IdempotentResult{}, ErrIdempotencyInProgress
-		}
-		return IdempotentResult{Status: existing.ResponseStatus, Body: existing.ResponseBody, Replay: true}, nil
+		return idempotencyResult(existing, requestHash)
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return IdempotentResult{}, err
 	}
 	recordID, err := s.repo.StartIdempotencyRecord(ctx, item.TenantID, item.ID, key, method, path, requestHash, now)
 	if err != nil {
-		return IdempotentResult{}, err
+		if !isUniqueConstraint(err) {
+			return IdempotentResult{}, err
+		}
+		existing, err = s.repo.GetIdempotency(ctx, item.ID, key, s.now().UTC())
+		if err != nil {
+			return IdempotentResult{}, err
+		}
+		return idempotencyResult(existing, requestHash)
 	}
 	status, body := run()
 	logging.WithFields(logging.Fields{"module": "agent", "response_status": status, "response_bytes": len(body)}).Debug("agent: complete idempotency record")
-	if err := s.repo.CompleteIdempotency(ctx, recordID, status, body); err != nil {
-		return IdempotentResult{}, err
+	if err := s.repo.CompleteIdempotency(context.WithoutCancel(ctx), recordID, status, body); err != nil {
+		logging.WithError(err).WithFields(logging.Fields{
+			"module": "agent", "api_key_id": item.ID, "idempotency_record_id": recordID, "response_status": status, "response_bytes": len(body),
+		}).Error("agent: complete idempotency record failed")
 	}
 	return IdempotentResult{Status: status, Body: body}, nil
+}
+
+func idempotencyResult(record IdempotencyRecord, requestHash string) (IdempotentResult, error) {
+	if record.RequestHash != requestHash {
+		return IdempotentResult{}, ErrIdempotencyConflict
+	}
+	if record.ResponseStatus == 0 {
+		return IdempotentResult{}, ErrIdempotencyInProgress
+	}
+	return IdempotentResult{Status: record.ResponseStatus, Body: record.ResponseBody, Replay: true}, nil
 }
 
 // StartIdempotency returns the reservation ID so completion does not need a
@@ -195,9 +208,6 @@ func (r *Repository) StartIdempotencyRecord(ctx context.Context, tenantID, apiKe
 	result, err := r.db.ExecContext(ctx, `INSERT INTO agent_idempotency_keys
 		(tenant_id, api_key_id, idempotency_key, method, path, request_hash, response_status, response_body, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, 0, '', ?, ?)`, tenantID, apiKeyID, key, method, path, requestHash, now, now.Add(idempotencyTTL))
-	if isUniqueConstraint(err) {
-		return 0, ErrIdempotencyInProgress
-	}
 	if err != nil {
 		return 0, err
 	}

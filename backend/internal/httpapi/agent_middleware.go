@@ -183,6 +183,9 @@ func agentWriteMetadata(body []byte, metadata map[string]any) map[string]any {
 		SourceSummary string `json:"sourceSummary"`
 	}
 	if json.Unmarshal(body, &input) == nil {
+		if containsAgentSensitiveContent(input.ChangeSummary) || containsAgentSensitiveContent(input.SourceSummary) {
+			return metadata
+		}
 		metadata["changeSummary"] = agentSummary(input.ChangeSummary)
 		metadata["sourceSummary"] = agentSummary(input.SourceSummary)
 	}

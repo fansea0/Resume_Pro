@@ -60,9 +60,16 @@ func (h *agentKeyHandler) create(context *gin.Context) {
 			writeError(context, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeAgentError(context, http.StatusInternalServerError, "could not create agent api key", nil)
+		writeAgentError(context, http.StatusInternalServerError, "could not create agent api key", err)
 		return
 	}
+	keyID := created.Key.ID
+	h.service.Audit(context.Request.Context(), agentkey.AuditInput{
+		TenantID: principal.TenantID, UserID: principal.UserID, APIKeyID: &keyID,
+		Action: "agent_key.create", ResourceType: "agent_key", ResourceID: &keyID, Result: agentkey.ResultSuccess,
+		RequestID: requestIDFrom(context),
+		Metadata:  map[string]any{"name": created.Key.Name, "prefix": created.Key.Prefix, "scopes": created.Key.Scopes},
+	})
 	context.Header("Cache-Control", "no-store")
 	writeJSON(context, http.StatusCreated, createdAgentKeyResponse{APIKey: created.Key, Secret: created.Secret})
 }
@@ -75,7 +82,7 @@ func (h *agentKeyHandler) list(context *gin.Context) {
 	}
 	items, err := h.service.List(context.Request.Context(), principal.TenantID, principal.UserID)
 	if err != nil {
-		writeAgentError(context, http.StatusInternalServerError, "could not list agent api keys", nil)
+		writeAgentError(context, http.StatusInternalServerError, "could not list agent api keys", err)
 		return
 	}
 	context.Header("Cache-Control", "no-store")
@@ -98,9 +105,14 @@ func (h *agentKeyHandler) revoke(context *gin.Context) {
 			writeError(context, http.StatusNotFound, "agent api key not found")
 			return
 		}
-		writeAgentError(context, http.StatusInternalServerError, "could not revoke agent api key", nil)
+		writeAgentError(context, http.StatusInternalServerError, "could not revoke agent api key", err)
 		return
 	}
+	h.service.Audit(context.Request.Context(), agentkey.AuditInput{
+		TenantID: principal.TenantID, UserID: principal.UserID, APIKeyID: &id,
+		Action: "agent_key.revoke", ResourceType: "agent_key", ResourceID: &id, Result: agentkey.ResultSuccess,
+		RequestID: requestIDFrom(context), Metadata: map[string]any{},
+	})
 	context.Status(http.StatusNoContent)
 }
 
@@ -120,7 +132,7 @@ func (h *agentKeyHandler) audit(context *gin.Context) {
 	}
 	items, err := h.service.ListAudit(context.Request.Context(), principal.TenantID, limit)
 	if err != nil {
-		writeAgentError(context, http.StatusInternalServerError, "could not list agent audit logs", nil)
+		writeAgentError(context, http.StatusInternalServerError, "could not list agent audit logs", err)
 		return
 	}
 	writeJSON(context, http.StatusOK, map[string]any{"items": items})

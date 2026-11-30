@@ -4,7 +4,7 @@ import type { CreateResumeInput, CreateTargetJobInput, UpdateResumeInput, Update
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8080';
 const MAX_ATTEMPTS = 3;
 const REQUEST_TIMEOUT_MS = 30_000;
-const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE_STATUSES = new Set([408, 425, 429]);
 
 type HttpMethod = 'GET' | 'POST' | 'PUT';
 
