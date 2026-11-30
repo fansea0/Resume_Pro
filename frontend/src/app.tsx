@@ -11,6 +11,7 @@ import type { LocateRequest, LocateTarget } from './components/ResumeLocate';
 import { TemplateGallery } from './components/TemplateGallery';
 import { TemplateAdmin } from './components/TemplateAdmin';
 import { TargetJobsPage } from './pages/TargetJobsPage';
+import { AgentAccessPage } from './pages/AgentAccessPage';
 import { InterviewChat, type InterviewChatFinishedResult } from './components/InterviewChat';
 import { InterviewConfigModal } from './components/InterviewConfigModal';
 import { InterviewHistory } from './components/InterviewHistory';
@@ -23,7 +24,7 @@ import { createSampleResumeDocument, type TemplateId } from './types/resume';
 import type { InterviewConfig, Interview as InterviewApiModel } from './api/interviews';
 import type { TargetJob } from './types/targetJob';
 
-type AppView = 'gallery' | 'drafts' | 'editor' | 'admin' | 'targetJobs' | 'interviews';
+type AppView = 'gallery' | 'drafts' | 'editor' | 'admin' | 'targetJobs' | 'interviews' | 'agentAccess';
 
 function NavIcon({ name }: { name: 'back' | 'grid' | 'folder' }) {
   const paths = {
@@ -37,9 +38,10 @@ function NavIcon({ name }: { name: 'back' | 'grid' | 'folder' }) {
 function viewFromHistory(pathname: string, state: unknown): AppView {
   if (pathname === '/target-jobs') return 'targetJobs';
   if (pathname === '/interviews') return 'interviews';
+  if (pathname === '/agent-access') return 'agentAccess';
   if (state && typeof state === 'object' && 'appView' in state) {
     const candidate = (state as { appView?: unknown }).appView;
-    if (candidate === 'gallery' || candidate === 'drafts' || candidate === 'editor' || candidate === 'admin' || candidate === 'interviews') {
+    if (candidate === 'gallery' || candidate === 'drafts' || candidate === 'editor' || candidate === 'admin' || candidate === 'interviews' || candidate === 'agentAccess') {
       return candidate;
     }
   }
@@ -49,6 +51,7 @@ function viewFromHistory(pathname: string, state: unknown): AppView {
 function pathForView(view: AppView) {
   if (view === 'targetJobs') return '/target-jobs';
   if (view === 'interviews') return '/interviews';
+  if (view === 'agentAccess') return '/agent-access';
   return '/';
 }
 
@@ -129,7 +132,9 @@ export default function App() {
 
   const resetTenantState = useCallback(() => {
     sessionEpoch.current += 1;
-    const nextView: AppView = window.location.pathname === '/target-jobs' ? 'targetJobs' : 'gallery';
+    const nextView: AppView = window.location.pathname === '/target-jobs'
+      ? 'targetJobs'
+      : window.location.pathname === '/agent-access' ? 'agentAccess' : 'gallery';
     setResume(createSampleResumeDocument());
     setSelectedResumeId(null);
     setDraftReadError(false);
@@ -312,6 +317,7 @@ export default function App() {
             <button aria-current={view === 'drafts' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('drafts'); }} type="button">我的草稿</button>
             <button aria-current={view === 'targetJobs' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('targetJobs'); }} type="button">目标岗位</button>
             <button aria-current={view === 'interviews' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('interviews'); }} type="button">AI 面试</button>
+            <button aria-current={view === 'agentAccess' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('agentAccess'); }} type="button">Agent 授权</button>
             {user?.isAdmin && <button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('admin'); }} type="button">后台管理</button>}
           </nav>
           <div className="account-menu"><span className="account-menu__email">{user?.email}</span><button onClick={handleLogout} type="button">退出登录</button></div>
@@ -321,6 +327,8 @@ export default function App() {
         <TemplateGallery currentTemplateId={resume.templateId} disabledTemplateIds={disabledTemplateIds} onCancelReplacement={() => { setTemplateReplacementMode(false); navigateToView('editor'); }} onSelect={selectTemplate} replacementMode={templateReplacementMode} />
       ) : view === 'targetJobs' ? (
         <TargetJobsPage onModalOpenChange={setTargetJobsModalOpen} />
+      ) : view === 'agentAccess' ? (
+        <AgentAccessPage />
       ) : view === 'interviews' ? (
         activeInterview ? (
           interviewMode === 'chat' ? (
