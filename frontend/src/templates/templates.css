@@ -176,6 +176,11 @@
   margin: 0 0 4mm;
   padding: 2.4mm 3.4mm;
 }
+.template-mint-canvas__summary[data-summary-presentation="plain"] {
+  background: transparent;
+  border-left-width: 0;
+  padding: 0;
+}
 .template-mint-canvas__entry { break-inside: avoid; margin: 0 0 4mm; }
 .template-mint-canvas__entry-heading {
   align-items: baseline;

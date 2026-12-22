@@ -38,7 +38,9 @@ interface ResumeSectionBase<TType extends ResumeSectionType, TContent> {
 }
 
 export interface SummarySection
-  extends ResumeSectionBase<'summary', { markdown: string }> {}
+  extends ResumeSectionBase<'summary', { markdown: string }> {
+  presentation?: 'plain';
+}
 
 export interface ExperienceItem {
   id: string;

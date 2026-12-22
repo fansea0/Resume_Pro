@@ -268,7 +268,10 @@ export function ResumeSections({ sections, classNames, onLocate, slots }: Resume
         switch (section.type) {
           case 'summary':
             content = section.content.markdown && (
-              <div className={joinClassNames(classNames?.summary, classNames?.markdown)}>
+              <div
+                className={joinClassNames(classNames?.summary, classNames?.markdown)}
+                data-summary-presentation={section.presentation === 'plain' ? 'plain' : undefined}
+              >
                 <ResumeMarkdown markdown={section.content.markdown} />
               </div>
             );
