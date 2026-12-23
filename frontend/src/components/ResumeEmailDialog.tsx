@@ -17,7 +17,6 @@ const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const VERIFICATION_COOLDOWN_FALLBACK = 60;
 const SMTP_SEND_FAILED = 50201;
 const ATTEMPT_STORAGE_PREFIX = 'resumepro:mail-attempt:v1:';
-const fallbackAttempts = new Map<string, string>();
 
 type DefaultTemplate = Pick<MailSettings, 'defaultSubject' | 'defaultIntro' | 'defaultSignature'>;
 
@@ -33,21 +32,16 @@ async function emailAttemptStorageKey(values: unknown[]) {
 
 function getAttemptKey(storageKey: string) {
   try {
-    const saved = window.sessionStorage.getItem(storageKey) ?? fallbackAttempts.get(storageKey);
-    if (saved) return saved;
-    const key = window.crypto.randomUUID();
-    window.sessionStorage.setItem(storageKey, key);
-    return key;
+    const storage = window.sessionStorage;
+    const key = storage.getItem(storageKey) || window.crypto.randomUUID();
+    storage.setItem(storageKey, key);
+    return storage.getItem(storageKey) === key ? key : undefined;
   } catch {
-    // 浏览器禁用会话存储时，至少在当前页面重挂载后保留未决 key。
-    const key = fallbackAttempts.get(storageKey) ?? window.crypto.randomUUID();
-    fallbackAttempts.set(storageKey, key);
-    return key;
+    return undefined;
   }
 }
 
 function clearAttemptKey(storageKey: string) {
-  fallbackAttempts.delete(storageKey);
   try { window.sessionStorage.removeItem(storageKey); } catch { /* 会话存储不可用。 */ }
 }
 
@@ -223,6 +217,7 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
       if (pdf.size > MAX_PDF_BYTES) return setError({ message: 'PDF 附件超过 10 MiB，请减少简历图片后重试。' });
 
       const idempotencyKey = getAttemptKey(storageKey);
+      if (!idempotencyKey) return setError({ message: '浏览器会话存储不可用，请允许站点存储后重试。' });
       let sent: ResumeEmailResult;
       try {
         sent = await sendResumeEmail(resume.id, { ...form, idempotencyKey, pdf, attachmentName });
