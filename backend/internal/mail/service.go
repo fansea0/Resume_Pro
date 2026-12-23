@@ -37,6 +37,7 @@ var (
 	ErrInvalidRecipient    = errors.New("recipient email is invalid")
 	ErrInvalidPDF          = errors.New("a valid PDF of at most 10 MiB is required")
 	ErrSenderUnverified    = errors.New("sender email has not been verified")
+	ErrIdempotencyConflict = errors.New("idempotency key was already used for another resume")
 	ErrUnavailable         = errors.New("mail service is unavailable")
 	ErrSMTPFailed          = errors.New("SMTP send failed")
 	ErrDeliveryUnknown     = errors.New("SMTP delivery outcome is unknown")
@@ -112,10 +113,11 @@ func (s *Service) SendVerificationCode(ctx context.Context, tenantID int64) erro
 		From: s.config.FromAddress, To: settings.Email, Subject: "Resume Pro 邮箱验证码",
 		Text: "你的验证码是 " + code + "，10 分钟内有效。",
 	})
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, ErrDeliveryUnknown) {
+		// 回执不明时邮件仍可能到达，允许验证，并保留重发频控。
+		return err
 	}
-	// 发送失败也保留重发频控，但不能再使用本次挑战。
+	// 仅确定发送失败时作废本次挑战，仍保留重发频控。
 	cleanup, cancel := persistenceContext(ctx)
 	defer cancel()
 	if cleanupErr := s.repo.DeleteChallenge(cleanup, tenantID, challenge.ID); cleanupErr != nil {
@@ -178,7 +180,7 @@ func (s *Service) SendResumeEmail(ctx context.Context, tenantID int64, in Resume
 	}
 	prior, err := s.repo.GetDeliveryByIdempotencyKey(ctx, tenantID, in.IdempotencyKey)
 	if err == nil {
-		return replayDelivery(prior)
+		return replayDelivery(prior, in.ResumeID)
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return nil, err
@@ -215,7 +217,7 @@ func (s *Service) SendResumeEmail(ctx context.Context, tenantID int64, in Resume
 		// 并发请求可能在查询后先插入；只有插入成功的请求能调用 SMTP。
 		prior, lookupErr := s.repo.GetDeliveryByIdempotencyKey(ctx, tenantID, in.IdempotencyKey)
 		if lookupErr == nil {
-			return replayDelivery(prior)
+			return replayDelivery(prior, in.ResumeID)
 		}
 		if !errors.Is(lookupErr, ErrNotFound) {
 			return nil, errors.Join(err, lookupErr)
@@ -277,7 +279,10 @@ func redactedSMTPDetail(err error) string {
 	return fmt.Sprintf("%T", err)
 }
 
-func replayDelivery(delivery *Delivery) (*Delivery, error) {
+func replayDelivery(delivery *Delivery, resumeID int64) (*Delivery, error) {
+	if delivery.ResumeID != resumeID {
+		return nil, ErrIdempotencyConflict
+	}
 	logging.WithFields(logging.Fields{"tenant_id": delivery.TenantID, "delivery_id": delivery.ID, "delivery_status": delivery.Status}).Info("mail: reused existing delivery")
 	if delivery.Status == StatusFailed {
 		return delivery, ErrSMTPFailed

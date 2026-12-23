@@ -282,6 +282,8 @@ func handleMailError(c *gin.Context, err error) {
 		writeMailError(c, http.StatusNotFound, 40401, "resume not found", nil)
 	case errors.Is(err, mail.ErrSenderUnverified):
 		writeMailError(c, http.StatusConflict, 40901, mail.ErrSenderUnverified.Error(), nil)
+	case errors.Is(err, mail.ErrIdempotencyConflict):
+		writeMailError(c, http.StatusConflict, 40902, mail.ErrIdempotencyConflict.Error(), nil)
 	case errors.Is(err, mail.ErrVerificationThrottled):
 		writeMailError(c, http.StatusTooManyRequests, 42901, "please wait before requesting another verification code", nil)
 	case errors.Is(err, mail.ErrUnavailable):
