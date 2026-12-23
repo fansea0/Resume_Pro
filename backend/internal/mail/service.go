@@ -39,6 +39,7 @@ var (
 	ErrSenderUnverified    = errors.New("sender email has not been verified")
 	ErrUnavailable         = errors.New("mail service is unavailable")
 	ErrSMTPFailed          = errors.New("SMTP send failed")
+	ErrDeliveryUnknown     = errors.New("SMTP delivery outcome is unknown")
 )
 
 type resumeReader interface {
@@ -226,6 +227,10 @@ func (s *Service) SendResumeEmail(ctx context.Context, tenantID int64, in Resume
 		Text:           strings.TrimSpace(strings.TrimSpace(in.Intro) + "\n\n" + strings.TrimSpace(in.Signature)),
 		AttachmentName: in.AttachmentName, AttachmentContentType: in.AttachmentContentType, Attachment: in.PDF,
 	})
+	if errors.Is(sendErr, ErrDeliveryUnknown) {
+		// 保留 pending 和幂等键，重放只返回原记录，不再调用 SMTP。
+		return delivery, sendErr
+	}
 	// 即使客户端已断开，也要尽量持久化 SMTP 的最终状态，避免错误重试。
 	persist, cancel := persistenceContext(ctx)
 	defer cancel()
@@ -255,6 +260,10 @@ func (s *Service) send(ctx context.Context, tenantID, deliveryID int64, message 
 		closeErr := fmt.Errorf("SMTP close failed (%s)", redactedSMTPDetail(accepted.Err))
 		logging.WithError(closeErr).WithFields(logging.Fields{"tenant_id": tenantID, "delivery_id": deliveryID}).Warn("mail: SMTP accepted message before connection close failed")
 		return id, nil
+	}
+	var unknown *UnknownDeliveryError
+	if errors.As(err, &unknown) {
+		return "", fmt.Errorf("%w (DATA: %s)", ErrDeliveryUnknown, redactedSMTPDetail(unknown.Err))
 	}
 	return "", fmt.Errorf("%w (%s)", ErrSMTPFailed, redactedSMTPDetail(err))
 }

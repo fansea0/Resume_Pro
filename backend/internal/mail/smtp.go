@@ -108,7 +108,12 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (id string, err 
 		return "", err
 	}
 	if err := writer.Close(); err != nil {
-		return "", err
+		var reply *textproto.Error
+		if errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600 {
+			return "", err
+		}
+		// DATA 终止符可能已到达服务端；丢失或异常的回执不能证明拒收。
+		return "", &UnknownDeliveryError{Err: err}
 	}
 	// net/smtp 不暴露 DATA 响应中的 provider ID。
 	if err := client.Quit(); err != nil {
@@ -229,6 +234,15 @@ func (e *AcceptedError) Unwrap() error { return e.Err }
 
 // IsAccepted 判断发信错误是否发生在服务端确认接收之后。
 func IsAccepted(err error) bool { var accepted *AcceptedError; return errors.As(err, &accepted) }
+
+// UnknownDeliveryError 表示 DATA 结束时无法确认服务端是否接收，不能据此重发。
+type UnknownDeliveryError struct{ Err error }
+
+func (e *UnknownDeliveryError) Error() string { return "mail: SMTP DATA outcome is unknown" }
+func (e *UnknownDeliveryError) Unwrap() error { return e.Err }
+
+// IsUnknown 判断 DATA 回执是否无法确认。
+func IsUnknown(err error) bool { var unknown *UnknownDeliveryError; return errors.As(err, &unknown) }
 
 func foldSubject(subject string) string {
 	encoded := mime.BEncoding.Encode("UTF-8", subject)

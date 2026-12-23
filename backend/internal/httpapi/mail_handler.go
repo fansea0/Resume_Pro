@@ -286,6 +286,8 @@ func handleMailError(c *gin.Context, err error) {
 		writeMailError(c, http.StatusTooManyRequests, 42901, "please wait before requesting another verification code", nil)
 	case errors.Is(err, mail.ErrUnavailable):
 		writeMailError(c, http.StatusServiceUnavailable, 50301, mail.ErrUnavailable.Error(), err)
+	case errors.Is(err, mail.ErrDeliveryUnknown):
+		writeMailError(c, http.StatusBadGateway, 50202, mail.ErrDeliveryUnknown.Error(), err)
 	case errors.Is(err, mail.ErrSMTPFailed):
 		writeMailError(c, http.StatusBadGateway, 50201, mail.ErrSMTPFailed.Error(), err)
 	default:
