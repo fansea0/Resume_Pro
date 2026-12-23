@@ -16,15 +16,49 @@ interface ResumeEmailDialogProps {
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const VERIFICATION_COOLDOWN_FALLBACK = 60;
 const SMTP_SEND_FAILED = 50201;
+const ATTEMPT_STORAGE_PREFIX = 'resumepro:mail-attempt:v1:';
+const fallbackAttempts = new Map<string, string>();
+
+type DefaultTemplate = Pick<MailSettings, 'defaultSubject' | 'defaultIntro' | 'defaultSignature'>;
+
+async function emailAttemptStorageKey(values: unknown[]) {
+  const snapshot = JSON.stringify(values, (_key, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
+  const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(snapshot));
+  const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return ATTEMPT_STORAGE_PREFIX + fingerprint;
+}
+
+function getAttemptKey(storageKey: string) {
+  try {
+    const saved = window.sessionStorage.getItem(storageKey) ?? fallbackAttempts.get(storageKey);
+    if (saved) return saved;
+    const key = window.crypto.randomUUID();
+    window.sessionStorage.setItem(storageKey, key);
+    return key;
+  } catch {
+    // 浏览器禁用会话存储时，至少在当前页面重挂载后保留未决 key。
+    const key = fallbackAttempts.get(storageKey) ?? window.crypto.randomUUID();
+    fallbackAttempts.set(storageKey, key);
+    return key;
+  }
+}
+
+function clearAttemptKey(storageKey: string) {
+  fallbackAttempts.delete(storageKey);
+  try { window.sessionStorage.removeItem(storageKey); } catch { /* 会话存储不可用。 */ }
+}
+
 const touchTarget = { minHeight: '2.75rem' };
 
 export function ResumeEmailDialog({ open, ...props }: ResumeEmailDialogProps) {
   const retryUntil = useRef(0);
-  const attempts = useRef(new Map<string, string>());
-  return open ? <EmailForm {...props} retryUntil={retryUntil} attempts={attempts.current} /> : null;
+  return open ? <EmailForm {...props} retryUntil={retryUntil} /> : null;
 }
 
-function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }: Omit<ResumeEmailDialogProps, 'open'> & { retryUntil: { current: number }; attempts: Map<string, string> }) {
+function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<ResumeEmailDialogProps, 'open'> & { retryUntil: { current: number } }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const senderInput = useRef<HTMLInputElement>(null);
   const lock = useRef(false);
@@ -33,14 +67,18 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
   const headingId = useId();
   const [settings, setSettings] = useState<MailSettings>();
   const [senderEmail, setSenderEmail] = useState('');
+  const [changingSender, setChangingSender] = useState(false);
+  const [defaultDraft, setDefaultDraft] = useState<DefaultTemplate>();
   const [code, setCode] = useState('');
   const [form, setForm] = useState({ recipientEmail: '', subject: '', intro: '', signature: '' });
-  const [busy, setBusy] = useState<'code' | 'verify' | 'delivery'>();
+  const [busy, setBusy] = useState<'code' | 'verify' | 'delivery' | 'settings'>();
   const [retryIn, setRetryIn] = useState(() => Math.max(0, Math.ceil((retryUntil.current - Date.now()) / 1000)));
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const [notice, setNotice] = useState('');
   const [result, setResult] = useState<ResumeEmailResult>();
-  const verified = settings?.senderVerified === true;
+  const verified = settings?.senderVerified === true && !changingSender;
+  const senderChanged = senderEmail.trim().toLowerCase() !== settings?.senderEmail;
+  const canRequestCode = !verified && (!changingSender || senderChanged);
   const attachmentName = resumePdfFilename(resume.document.title);
 
   useEffect(() => {
@@ -87,14 +125,15 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
   }
 
   function requestCode() {
-    if (!settings || retryUntil.current > Date.now() || !senderInput.current?.reportValidity()) return;
+    if (!settings || !canRequestCode || retryUntil.current > Date.now() || !senderInput.current?.reportValidity()) return;
     run('code', async () => {
-      const email = senderEmail.trim();
+      const email = senderEmail.trim().toLowerCase();
       if (email !== settings.senderEmail) {
         // 改绑地址时保留已保存的默认模板，不上传本次投递草稿。
         const saved = await saveMailSettings({ ...settings, senderEmail: email });
         setSettings(saved);
         setSenderEmail(saved.senderEmail);
+        setChangingSender(false);
         if (saved.senderVerified) return;
       }
       try {
@@ -113,13 +152,46 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
   }
 
   function verifyCode() {
-    if (!settings || senderEmail.trim() !== settings.senderEmail || !/^\d{6}$/.test(code)) return;
+    if (!settings || changingSender || senderChanged || !/^\d{6}$/.test(code)) return;
     run('verify', async () => {
       const verified = await confirmVerificationCode(code);
       setSettings({ ...settings, ...verified });
       setSenderEmail(verified.senderEmail);
       setCode('');
     }, '无法验证发件邮箱，请稍后重试。');
+  }
+
+  function toggleSettings() {
+    if (!settings) return;
+    setNotice('');
+    setError(undefined);
+    if (defaultDraft) {
+      setDefaultDraft(undefined);
+    } else {
+      const { defaultSubject, defaultIntro, defaultSignature } = settings;
+      setDefaultDraft({ defaultSubject, defaultIntro, defaultSignature });
+    }
+  }
+
+  function saveDefaults(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!settings?.senderEmail || !defaultDraft) return;
+    run('settings', async () => {
+      const saved = await saveMailSettings({ ...defaultDraft, senderEmail: settings.senderEmail });
+      const { defaultSubject, defaultIntro, defaultSignature } = saved;
+      setSettings(saved);
+      setDefaultDraft({ defaultSubject, defaultIntro, defaultSignature });
+      setNotice('默认模板已保存。');
+    }, '无法保存默认模板，请稍后重试。');
+  }
+
+  function changeSender() {
+    if (!settings) return;
+    setChangingSender(!changingSender);
+    setSenderEmail(settings.senderEmail);
+    setCode('');
+    setNotice('');
+    setError(undefined);
   }
 
   function changeField(field: keyof typeof form, value: string) {
@@ -143,33 +215,32 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
       const pages = preview.getPrintPages();
       if (!stillCurrent() || !pages.length) return layoutError();
       const pdf = await exportResumePdf(pages, resume.document.title);
+      const storageKey = await emailAttemptStorageKey([
+        resume.id, resume.document, form.recipientEmail.trim().toLowerCase(), form.subject.trim(), form.intro, form.signature,
+      ]);
       const currentPages = preview.getPrintPages();
       if (!stillCurrent() || currentPages.length !== pages.length || pages.some((page, index) => page !== currentPages[index])) return layoutError();
       if (pdf.size > MAX_PDF_BYTES) return setError({ message: 'PDF 附件超过 10 MiB，请减少简历图片后重试。' });
 
-      const fingerprint = JSON.stringify([
-        resume.id, resume.document, form.recipientEmail.trim().toLowerCase(), form.subject.trim(), form.intro, form.signature,
-      ]);
-      const idempotencyKey = attempts.get(fingerprint) ?? window.crypto.randomUUID();
-      attempts.set(fingerprint, idempotencyKey);
+      const idempotencyKey = getAttemptKey(storageKey);
       let sent: ResumeEmailResult;
       try {
         sent = await sendResumeEmail(resume.id, { ...form, idempotencyKey, pdf, attachmentName });
       } catch (error) {
         // 只有后端 SMTP 失败是确定结果，不能把网关 502 当作投递失败。
         if (error instanceof ApiError && error.status === 502 && error.code === SMTP_SEND_FAILED) {
-          attempts.delete(fingerprint);
+          clearAttemptKey(storageKey);
         }
         throw error;
       }
       if (sent?.status === 'failed') {
-        attempts.delete(fingerprint);
+        clearAttemptKey(storageKey);
         return setError({ message: '投递失败，请稍后重试。' });
       }
       if (sent?.status !== 'sent' && sent?.status !== 'pending') throw new Error('无法确认投递结果。');
       setResult(sent);
       if (sent.status === 'sent') {
-        attempts.delete(fingerprint);
+        clearAttemptKey(storageKey);
         onSent(sent);
       }
     }, '投递未完成，请稍后重试。');
@@ -181,12 +252,23 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
 
   return (
     <dialog ref={dialog} aria-labelledby={headingId} className="resume-library" onCancel={(event) => { event.preventDefault(); close(); }} style={{ width: 'min(36rem, calc(100% - 2rem))', maxHeight: 'calc(100dvh - 2rem)', overflow: 'auto' }}>
-      <div className="resume-library__heading">
-        <h2 id={headingId}>一键投递</h2>
+      <div className="resume-library__heading" style={{ flexWrap: 'wrap' }}>
+        <h2 id={headingId}>{defaultDraft ? '邮件设置' : '一键投递'}</h2>
+        {settings && !result && <button disabled={!!busy} onClick={toggleSettings} style={touchTarget} title={defaultDraft ? '返回当前投递草稿' : '编辑默认邮件模板'} type="button">{defaultDraft ? '返回投递' : '邮件设置'}</button>}
         <button disabled={!!busy} onClick={close} style={touchTarget} title="关闭投递弹窗" type="button">关闭</button>
       </div>
       {result ? (
         <p role="status">{result.status === 'sent' ? '投递成功' : '投递处理中，请勿重复发送'}。附件：{result.attachmentName}</p>
+      ) : settings && defaultDraft ? (
+        <form onSubmit={saveDefaults}>
+          <fieldset className="editor-fields" aria-busy={!!busy} disabled={!!busy} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
+            <label className="editor-field"><span>默认主题</span><input maxLength={200} value={defaultDraft.defaultSubject} onChange={(event) => setDefaultDraft({ ...defaultDraft, defaultSubject: event.target.value })} /></label>
+            <label className="editor-field"><span>默认自我介绍正文</span><textarea rows={5} maxLength={4000} value={defaultDraft.defaultIntro} onChange={(event) => setDefaultDraft({ ...defaultDraft, defaultIntro: event.target.value })} /></label>
+            <label className="editor-field"><span>默认署名</span><textarea rows={2} maxLength={1000} value={defaultDraft.defaultSignature} onChange={(event) => setDefaultDraft({ ...defaultDraft, defaultSignature: event.target.value })} /></label>
+            {!settings.senderEmail && <p className="editor-field__hint">请先返回投递，填写发件邮箱并发送验证码，再保存默认模板。</p>}
+            <button disabled={!settings.senderEmail} style={touchTarget} title="保存下次打开投递时使用的默认模板" type="submit">{busy === 'settings' ? '正在保存…' : '保存默认模板'}</button>
+          </fieldset>
+        </form>
       ) : settings ? (
         <form onSubmit={deliver}>
           <fieldset className="editor-fields" aria-busy={!!busy} disabled={!!busy} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
@@ -195,6 +277,7 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
               <span>发件邮箱{verified ? '（已验证，用于接收回复）' : ''}</span>
               <input ref={senderInput} type="email" autoComplete="email" maxLength={254} required readOnly={verified} value={senderEmail} onChange={(event) => { setSenderEmail(event.target.value); setCode(''); setNotice(''); }} />
             </label>
+            {(verified || changingSender) && <button onClick={changeSender} style={touchTarget} title={changingSender ? '继续使用原已验证邮箱' : '编辑新地址并重新验证发件邮箱'} type="button">{changingSender ? '取消更换' : '更换发件邮箱'}</button>}
             {verified ? <>
               <label className="editor-field"><span>主题</span><input maxLength={200} required value={form.subject} onChange={(event) => changeField('subject', event.target.value)} /></label>
               <label className="editor-field"><span>自我介绍正文</span><textarea rows={5} maxLength={4000} value={form.intro} onChange={(event) => changeField('intro', event.target.value)} /></label>
@@ -202,9 +285,9 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }
               <label className="editor-field"><span>附件名</span><input readOnly value={attachmentName} /></label>
             </> : <>
               <p className="editor-field__hint">先验证发件邮箱，验证后才能投递。</p>
-              <button disabled={retryIn > 0} onClick={requestCode} style={touchTarget} title="向发件邮箱发送验证码" type="button">{busy === 'code' ? '正在发送验证码…' : retryIn > 0 ? `${retryIn} 秒后可重发` : '发送验证码'}</button>
+              <button disabled={retryIn > 0 || !canRequestCode} onClick={requestCode} style={touchTarget} title="向发件邮箱发送验证码" type="button">{busy === 'code' ? '正在发送验证码…' : retryIn > 0 ? `${retryIn} 秒后可重发` : '发送验证码'}</button>
               <label className="editor-field"><span>验证码</span><input autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(event) => setCode(event.target.value)} /></label>
-              <button disabled={!settings.senderEmail || senderEmail.trim() !== settings.senderEmail || !/^\d{6}$/.test(code)} onClick={verifyCode} style={touchTarget} title="验证发件邮箱" type="button">{busy === 'verify' ? '验证中…' : '验证发件邮箱'}</button>
+              <button disabled={!settings.senderEmail || changingSender || senderChanged || !/^\d{6}$/.test(code)} onClick={verifyCode} style={touchTarget} title="验证发件邮箱" type="button">{busy === 'verify' ? '验证中…' : '验证发件邮箱'}</button>
             </>}
             <button disabled={!verified || !form.recipientEmail.trim() || !form.subject.trim()} style={touchTarget} title="将当前简历作为 PDF 附件发送" type="submit">{busy === 'delivery' ? '投递中…' : '确认投递'}</button>
           </fieldset>
