@@ -75,7 +75,7 @@ func (r *SQLRepository) CreateChallenge(ctx context.Context, tenantID int64, in 
 	}
 	in.Email = normalizeEmail(in.Email)
 	var challenge VerificationChallenge
-	// 频控检查与插入同一条写 SQL，避免并发请求同时通过检查。
+	// 频控检查与插入同一条写 SQL；作废记录也参与频控，发送时间不能回退。
 	err := r.db.GetContext(ctx, &challenge, `INSERT INTO mail_verification_challenges (tenant_id,email,code_hash,expires_at,last_sent_at,created_at,updated_at)
         SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM mail_verification_challenges WHERE tenant_id = ? AND email = ? AND last_sent_at > ?)
         RETURNING `+challengeColumns, tenantID, in.Email, in.CodeHash, in.ExpiresAt.UTC(), now, now, now, tenantID, in.Email, now.Add(-60*time.Second))
@@ -90,7 +90,7 @@ func (r *SQLRepository) CreateChallenge(ctx context.Context, tenantID int64, in 
 
 func (r *SQLRepository) GetChallenge(ctx context.Context, tenantID, id int64) (*VerificationChallenge, error) {
 	var challenge VerificationChallenge
-	if err := r.db.GetContext(ctx, &challenge, `SELECT `+challengeColumns+` FROM mail_verification_challenges WHERE tenant_id = ? AND id = ?`, tenantID, id); err != nil {
+	if err := r.db.GetContext(ctx, &challenge, `SELECT `+challengeColumns+` FROM mail_verification_challenges WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, tenantID, id); err != nil {
 		return nil, notFound(err)
 	}
 	return &challenge, nil
@@ -99,7 +99,7 @@ func (r *SQLRepository) GetChallenge(ctx context.Context, tenantID, id int64) (*
 func (r *SQLRepository) GetActiveChallenge(ctx context.Context, tenantID int64, email string, now time.Time) (*VerificationChallenge, error) {
 	email = normalizeEmail(email)
 	var challenge VerificationChallenge
-	err := r.db.GetContext(ctx, &challenge, `SELECT `+challengeColumns+` FROM mail_verification_challenges WHERE tenant_id = ? AND email = ? AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
+	err := r.db.GetContext(ctx, &challenge, `SELECT `+challengeColumns+` FROM mail_verification_challenges WHERE tenant_id = ? AND email = ? AND deleted_at IS NULL AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
         AND id = (SELECT MAX(id) FROM mail_verification_challenges WHERE tenant_id = ? AND email = ?)`, tenantID, email, now.UTC(), tenantID, email)
 	if err != nil {
 		return nil, notFound(err)
@@ -108,12 +108,12 @@ func (r *SQLRepository) GetActiveChallenge(ctx context.Context, tenantID int64, 
 }
 
 func (r *SQLRepository) IncrementChallengeAttempts(ctx context.Context, tenantID, id int64, now time.Time) error {
-	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_verification_challenges SET attempt_count = attempt_count + 1, updated_at = ? WHERE tenant_id = ? AND id = ? AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
+	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_verification_challenges SET attempt_count = attempt_count + 1, updated_at = ? WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
         AND NOT EXISTS (SELECT 1 FROM mail_verification_challenges newer WHERE newer.tenant_id = mail_verification_challenges.tenant_id AND newer.email = mail_verification_challenges.email AND newer.id > mail_verification_challenges.id)`, now.UTC(), tenantID, id, now.UTC()))
 }
 
 func (r *SQLRepository) ConsumeChallenge(ctx context.Context, tenantID, id int64, now time.Time) error {
-	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_verification_challenges SET consumed_at = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
+	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_verification_challenges SET consumed_at = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
         AND NOT EXISTS (SELECT 1 FROM mail_verification_challenges newer WHERE newer.tenant_id = mail_verification_challenges.tenant_id AND newer.email = mail_verification_challenges.email AND newer.id > mail_verification_challenges.id)`, now.UTC(), now.UTC(), tenantID, id, now.UTC()))
 }
 
@@ -189,7 +189,9 @@ func (r *SQLRepository) DeleteSettings(ctx context.Context, tenantID int64) erro
 }
 
 func (r *SQLRepository) DeleteChallenge(ctx context.Context, tenantID, id int64) error {
-	return requireChanged(r.db.ExecContext(ctx, `DELETE FROM mail_verification_challenges WHERE tenant_id = ? AND id = ?`, tenantID, id))
+	// 保留 ID 与 last_sent_at，避免旧挑战复活或重发频控回退。
+	now := time.Now().UTC()
+	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_verification_challenges SET deleted_at = ?, updated_at = ?, code_hash = '' WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, now, now, tenantID, id))
 }
 
 func (r *SQLRepository) DeleteDelivery(ctx context.Context, tenantID, id int64) error {

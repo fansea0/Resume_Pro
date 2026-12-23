@@ -179,7 +179,8 @@ CREATE TABLE IF NOT EXISTS mail_verification_challenges (
   expires_at DATETIME NOT NULL,
   consumed_at DATETIME,
   created_at DATETIME NOT NULL,
-  updated_at DATETIME NOT NULL
+  updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
 );
 CREATE INDEX IF NOT EXISTS idx_mail_verification_lookup ON mail_verification_challenges(tenant_id, email, consumed_at, expires_at);
 CREATE INDEX IF NOT EXISTS idx_mail_verification_last_sent ON mail_verification_challenges(tenant_id, email, last_sent_at);
@@ -227,6 +228,10 @@ func Migrate(ctx context.Context, db *sqlx.DB) error {
 		if err := restoreMailSchema(ctx, tx); err != nil {
 			return err
 		}
+	}
+
+	if err := addColumnIfMissing(ctx, tx, "mail_verification_challenges", "deleted_at", "DATETIME"); err != nil {
+		return err
 	}
 
 	// A stable bootstrap tenant makes this migration safe for databases created
