@@ -26,6 +26,7 @@ import (
 	"resumepro/backend/internal/interview"
 	"resumepro/backend/internal/llm"
 	"resumepro/backend/internal/logging"
+	"resumepro/backend/internal/mail"
 	"resumepro/backend/internal/resume"
 	"resumepro/backend/internal/resumesvc"
 	"resumepro/backend/internal/speech"
@@ -161,6 +162,19 @@ func buildRouterConfig(db *sqlx.DB, resumeRepository *resume.Repository, logger 
 		ResumesvcService: resumesvc.NewService(resumeRepository, fileStorage, targetJobService),
 		AgentService:     agentkey.NewService(agentkey.NewRepository(db)),
 	}
+
+	mailConfig, mailErr := mail.LoadConfigFromEnv()
+	var mailer mail.Mailer
+	switch {
+	case mailErr != nil:
+		logger.WithError(mailErr).Warn("mail: disabled due to invalid SMTP configuration")
+	case !mailConfig.Enabled:
+		logger.Warn("mail: disabled (set MAIL_ENABLED=true to enable)")
+	default:
+		mailer = mail.NewSMTPMailer(mailConfig)
+		logger.Info("mail: SMTP delivery enabled")
+	}
+	config.MailService = mail.NewService(mail.NewRepository(db), resumeRepository, mailer, mailConfig)
 
 	llmConfig, err := bootstrap.LoadConfig()
 	if err != nil {

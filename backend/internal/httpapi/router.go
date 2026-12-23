@@ -13,6 +13,7 @@ import (
 	"resumepro/backend/internal/auth"
 	"resumepro/backend/internal/files"
 	"resumepro/backend/internal/interview"
+	"resumepro/backend/internal/mail"
 	"resumepro/backend/internal/resume"
 	"resumepro/backend/internal/resumesvc"
 	"resumepro/backend/internal/speech"
@@ -46,6 +47,8 @@ type RouterConfig struct {
 	// or the speech provider is unavailable; the authenticated routes remain
 	// registered and return an explicit 503.
 	VoiceService *speech.VoiceService
+	// MailService 未装配时，认证后的邮件路由仍返回明确的 503。
+	MailService *mail.Service
 }
 
 var avatarFilenamePattern = regexp.MustCompile(`^[a-f0-9]{64}-[a-f0-9]{64}\.avatar$`)
@@ -116,6 +119,14 @@ func NewRouter(authRepository *auth.Repository, resumeRepository *resume.Reposit
 	protected.GET("/:id", resumeHandler.get)
 	protected.PUT("/:id", resumeHandler.update)
 	protected.DELETE("/:id", resumeHandler.delete)
+
+	mailHandler := mailHandler{service: config.MailService}
+	mailRoutes := router.Group("/api", mailErrorEnvelope, requireAuthentication(service))
+	mailRoutes.GET("/mail/settings", mailHandler.getSettings)
+	mailRoutes.PUT("/mail/settings", mailHandler.saveSettings)
+	mailRoutes.POST("/mail/settings/verification/send", mailHandler.sendVerification)
+	mailRoutes.POST("/mail/settings/verification/confirm", mailHandler.confirmVerification)
+	mailRoutes.POST("/resumes/:id/email", mailHandler.sendResumeEmail)
 
 	templateHandler := newTemplateHandler(templateRepository)
 	router.GET("/api/templates", templateHandler.listDisabled)
