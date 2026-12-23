@@ -16,6 +16,7 @@ type Config struct {
 	Username    string
 	Password    string
 	FromAddress string
+	FromName    string
 	StartTLS    bool
 	Timeout     time.Duration
 }
@@ -35,6 +36,7 @@ func LoadConfigFromEnv() (Config, error) {
 		Username:    strings.TrimSpace(os.Getenv("MAIL_SMTP_USERNAME")),
 		Password:    os.Getenv("MAIL_SMTP_PASSWORD"),
 		FromAddress: strings.TrimSpace(os.Getenv("MAIL_FROM_ADDRESS")),
+		FromName:    strings.TrimSpace(os.Getenv("MAIL_FROM_NAME")),
 		Timeout:     30 * time.Second,
 	}
 	if cfg.Host == "" {
@@ -47,6 +49,9 @@ func LoadConfigFromEnv() (Config, error) {
 	address, err := stdmail.ParseAddress(cfg.FromAddress)
 	if err != nil || address.Address != cfg.FromAddress {
 		return Config{}, fmt.Errorf("MAIL_FROM_ADDRESS must be a valid email address")
+	}
+	if strings.ContainsAny(cfg.FromName, "\r\n\x00") {
+		return Config{}, fmt.Errorf("MAIL_FROM_NAME must not contain control characters")
 	}
 	if (cfg.Username == "") != (cfg.Password == "") {
 		return Config{}, fmt.Errorf("MAIL_SMTP_USERNAME and MAIL_SMTP_PASSWORD must be configured together")

@@ -158,42 +158,52 @@ CREATE TABLE IF NOT EXISTS agent_idempotency_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_idempotency_keys_expires ON agent_idempotency_keys(expires_at);
 CREATE TABLE IF NOT EXISTS mail_delivery_settings (
-  tenant_id INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
-  email TEXT NOT NULL DEFAULT '',
-  verified_at DATETIME,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE CASCADE,
+  sender_email TEXT NOT NULL,
+  sender_verified_at DATETIME,
+  default_subject TEXT NOT NULL DEFAULT '',
+  default_intro TEXT NOT NULL DEFAULT '',
+  default_signature TEXT NOT NULL DEFAULT '',
   created_at DATETIME NOT NULL,
-  updated_at DATETIME NOT NULL
+  updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
 );
 CREATE TABLE IF NOT EXISTS mail_verification_challenges (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
   code_hash TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
+  attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 5),
+  last_sent_at DATETIME NOT NULL,
   expires_at DATETIME NOT NULL,
   consumed_at DATETIME,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mail_verification_lookup ON mail_verification_challenges(tenant_id, email, consumed_at, expires_at);
+CREATE INDEX IF NOT EXISTS idx_mail_verification_last_sent ON mail_verification_challenges(tenant_id, email, last_sent_at);
+CREATE INDEX IF NOT EXISTS idx_mail_verification_expires_at ON mail_verification_challenges(expires_at);
 CREATE TABLE IF NOT EXISTS resume_email_deliveries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   resume_id INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
-  to_email TEXT NOT NULL,
-  reply_to_email TEXT NOT NULL,
+  recipient_email TEXT NOT NULL,
+  sender_email TEXT NOT NULL,
   subject TEXT NOT NULL,
   attachment_name TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
   idempotency_key TEXT NOT NULL CHECK (idempotency_key <> ''),
   request_hash TEXT NOT NULL DEFAULT '',
-  provider_message_id TEXT NOT NULL DEFAULT '',
-  error_message TEXT NOT NULL DEFAULT '',
+  provider_message_id TEXT,
+  error_message TEXT,
   sent_at DATETIME,
+  failed_at DATETIME,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_resume_email_deliveries_idempotency_key ON resume_email_deliveries(idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resume_email_deliveries_idempotency_key ON resume_email_deliveries(tenant_id, idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_resume_email_deliveries_resume_id ON resume_email_deliveries(resume_id);
 CREATE INDEX IF NOT EXISTS idx_resume_email_deliveries_status ON resume_email_deliveries(tenant_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_resume_email_deliveries_tenant_created ON resume_email_deliveries(tenant_id, created_at DESC);
 `
@@ -206,8 +216,17 @@ func Migrate(ctx context.Context, db *sqlx.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	upgradeMail, err := prepareMailSchemaUpgrade(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, schema); err != nil {
 		return err
+	}
+	if upgradeMail {
+		if err := restoreMailSchema(ctx, tx); err != nil {
+			return err
+		}
 	}
 
 	// A stable bootstrap tenant makes this migration safe for databases created
@@ -304,5 +323,37 @@ func addColumnIfMissing(ctx context.Context, tx *sqlx.Tx, table, column, definit
 		return err
 	}
 	_, err = tx.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
+	return err
+}
+
+// prepareMailSchemaUpgrade 识别开发期间的旧邮件表，在同一迁移事务内暂存数据。
+func prepareMailSchemaUpgrade(ctx context.Context, tx *sqlx.Tx) (bool, error) {
+	var legacy int
+	if err := tx.GetContext(ctx, &legacy, `SELECT COUNT(*) FROM pragma_table_info('mail_delivery_settings') WHERE name='email'`); err != nil {
+		return false, err
+	}
+	if legacy == 0 {
+		return false, nil
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE mail_delivery_settings RENAME TO old_mail_delivery_settings;
+ALTER TABLE mail_verification_challenges RENAME TO old_mail_verification_challenges;
+ALTER TABLE resume_email_deliveries RENAME TO old_resume_email_deliveries;
+DROP INDEX IF EXISTS idx_mail_verification_lookup;
+DROP INDEX IF EXISTS idx_resume_email_deliveries_idempotency_key;
+DROP INDEX IF EXISTS idx_resume_email_deliveries_status;
+DROP INDEX IF EXISTS idx_resume_email_deliveries_tenant_created;`)
+	return err == nil, err
+}
+
+func restoreMailSchema(ctx context.Context, tx *sqlx.Tx) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO mail_delivery_settings(tenant_id,sender_email,sender_verified_at,created_at,updated_at)
+SELECT tenant_id,lower(trim(email)),verified_at,created_at,updated_at FROM old_mail_delivery_settings;
+INSERT INTO mail_verification_challenges(id,tenant_id,email,code_hash,attempt_count,last_sent_at,expires_at,consumed_at,created_at,updated_at)
+SELECT id,tenant_id,lower(trim(email)),code_hash,min(max(attempts,0),5),created_at,expires_at,consumed_at,created_at,updated_at FROM old_mail_verification_challenges;
+INSERT INTO resume_email_deliveries(id,tenant_id,resume_id,recipient_email,sender_email,subject,attachment_name,status,idempotency_key,request_hash,provider_message_id,error_message,sent_at,failed_at,created_at,updated_at)
+SELECT id,tenant_id,resume_id,to_email,reply_to_email,subject,attachment_name,status,idempotency_key,request_hash,NULLIF(provider_message_id,''),NULLIF(error_message,''),sent_at,CASE WHEN status='failed' THEN updated_at END,created_at,updated_at FROM old_resume_email_deliveries;
+DROP TABLE old_resume_email_deliveries;
+DROP TABLE old_mail_verification_challenges;
+DROP TABLE old_mail_delivery_settings;`)
 	return err
 }

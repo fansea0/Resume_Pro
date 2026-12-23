@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type SMTPMailer struct{ config Config }
@@ -31,6 +32,17 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (id string, err 
 	}
 	if message.From == "" {
 		message.From = m.config.FromAddress
+	}
+	if m.config.FromName != "" {
+		if strings.ContainsAny(m.config.FromName, "\r\n\x00") || strings.ContainsAny(message.From, "\r\n\x00") {
+			return "", errors.New("mail: invalid From header")
+		}
+		address, parseErr := stdmail.ParseAddress(message.From)
+		if parseErr != nil {
+			return "", parseErr
+		}
+		address.Name = m.config.FromName
+		message.From = address.String()
 	}
 	raw, err := buildMIMEMessage(message)
 	if err != nil {
@@ -99,7 +111,10 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (id string, err 
 		return "", err
 	}
 	// net/smtp 不暴露 DATA 响应中的 provider ID。
-	return "", client.Quit()
+	if err := client.Quit(); err != nil {
+		return "", &AcceptedError{Err: err}
+	}
+	return "", nil
 }
 
 func buildMIMEMessage(message Message) ([]byte, error) {
@@ -125,7 +140,7 @@ func buildMIMEMessage(message Message) ([]byte, error) {
 		}
 		buf.WriteString(header[0] + ": " + value + "\r\n")
 	}
-	buf.WriteString("Subject: " + mime.QEncoding.Encode("UTF-8", message.Subject) + "\r\n")
+	buf.WriteString("Subject: " + foldSubject(message.Subject) + "\r\n")
 	buf.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
 	buf.WriteString("MIME-Version: 1.0\r\nContent-Type: " + mime.FormatMediaType("multipart/mixed", map[string]string{"boundary": mixed.Boundary()}) + "\r\n\r\n")
 	if message.Text != "" && message.HTML != "" {
@@ -202,4 +217,36 @@ func writeTextPart(writer *multipart.Writer, mediaType, body string) error {
 		return err
 	}
 	return encoder.Close()
+}
+
+// AcceptedError 表示服务器已确认 DATA，但关闭连接失败。调用方应记为已投递，不得重发。
+type AcceptedError struct{ Err error }
+
+func (e *AcceptedError) Error() string {
+	return "mail: message accepted, SMTP close failed: " + e.Err.Error()
+}
+func (e *AcceptedError) Unwrap() error { return e.Err }
+
+// IsAccepted 判断发信错误是否发生在服务端确认接收之后。
+func IsAccepted(err error) bool { var accepted *AcceptedError; return errors.As(err, &accepted) }
+
+func foldSubject(subject string) string {
+	encoded := mime.BEncoding.Encode("UTF-8", subject)
+	if encoded != subject {
+		return strings.ReplaceAll(encoded, " ", "\r\n ")
+	}
+	if len(subject) <= 69 {
+		return subject
+	}
+	// ASCII 超长主题也转为 encoded-word，避免折行改变原始空格。
+	var words []string
+	for len(subject) > 0 {
+		end := min(45, len(subject))
+		for end < len(subject) && !utf8.RuneStart(subject[end]) {
+			end--
+		}
+		words = append(words, "=?UTF-8?b?"+base64.StdEncoding.EncodeToString([]byte(subject[:end]))+"?=")
+		subject = subject[end:]
+	}
+	return strings.Join(words, "\r\n ")
 }
