@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"resumepro/backend/internal/store"
 )
 
 // Repository 定义邮件业务的数据访问边界。
@@ -16,12 +18,14 @@ type Repository interface {
 	DeleteSettings(ctx context.Context, tenantID int64) error
 	UpsertSettings(ctx context.Context, tenantID int64, in DeliverySettings) (*DeliverySettings, error)
 	MarkEmailVerified(ctx context.Context, tenantID int64, email string, now time.Time) error
+	CheckVerificationCooldown(ctx context.Context, tenantID int64, now time.Time) error
 	CreateChallenge(ctx context.Context, tenantID int64, in VerificationChallenge) (*VerificationChallenge, error)
 	GetChallenge(ctx context.Context, tenantID, id int64) (*VerificationChallenge, error)
 	DeleteChallenge(ctx context.Context, tenantID, id int64) error
 	GetActiveChallenge(ctx context.Context, tenantID int64, email string, now time.Time) (*VerificationChallenge, error)
 	IncrementChallengeAttempts(ctx context.Context, tenantID, id int64, now time.Time) error
 	ConsumeChallenge(ctx context.Context, tenantID, id int64, now time.Time) error
+	ConfirmVerification(ctx context.Context, tenantID int64, challenge VerificationChallenge, now time.Time) (*DeliverySettings, error)
 	CreateDelivery(ctx context.Context, tenantID int64, in Delivery) (*Delivery, error)
 	GetDelivery(ctx context.Context, tenantID, id int64) (*Delivery, error)
 	DeleteDelivery(ctx context.Context, tenantID, id int64) error
@@ -68,6 +72,20 @@ func (r *SQLRepository) MarkEmailVerified(ctx context.Context, tenantID int64, e
 	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_delivery_settings SET sender_verified_at = ?, updated_at = ? WHERE tenant_id = ? AND sender_email = ? AND deleted_at IS NULL`, now.UTC(), now.UTC(), tenantID, normalizeEmail(email)))
 }
 
+// 无论是否换邮箱或软删除挑战，已有的发送时间都参与租户冷却。
+const recentTenantChallenge = `EXISTS (SELECT 1 FROM mail_verification_challenges WHERE tenant_id = ? AND last_sent_at > ?)`
+
+func (r *SQLRepository) CheckVerificationCooldown(ctx context.Context, tenantID int64, now time.Time) error {
+	var recent bool
+	if err := r.db.GetContext(ctx, &recent, `SELECT `+recentTenantChallenge, tenantID, now.UTC().Add(-VerificationResendInterval)); err != nil {
+		return err
+	}
+	if recent {
+		return ErrVerificationThrottled
+	}
+	return nil
+}
+
 func (r *SQLRepository) CreateChallenge(ctx context.Context, tenantID int64, in VerificationChallenge) (*VerificationChallenge, error) {
 	now := in.LastSentAt.UTC()
 	if now.IsZero() {
@@ -75,10 +93,10 @@ func (r *SQLRepository) CreateChallenge(ctx context.Context, tenantID int64, in 
 	}
 	in.Email = normalizeEmail(in.Email)
 	var challenge VerificationChallenge
-	// 频控检查与插入同一条写 SQL；作废记录也参与频控，发送时间不能回退。
+	// 插入时再次原子校验，防止并发请求同时通过预检查。
 	err := r.db.GetContext(ctx, &challenge, `INSERT INTO mail_verification_challenges (tenant_id,email,code_hash,expires_at,last_sent_at,created_at,updated_at)
-        SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM mail_verification_challenges WHERE tenant_id = ? AND email = ? AND last_sent_at > ?)
-        RETURNING `+challengeColumns, tenantID, in.Email, in.CodeHash, in.ExpiresAt.UTC(), now, now, now, tenantID, in.Email, now.Add(-60*time.Second))
+        SELECT ?,?,?,?,?,?,? WHERE NOT `+recentTenantChallenge+`
+        RETURNING `+challengeColumns, tenantID, in.Email, in.CodeHash, in.ExpiresAt.UTC(), now, now, now, tenantID, now.Add(-VerificationResendInterval))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrVerificationThrottled
 	}
@@ -112,9 +130,37 @@ func (r *SQLRepository) IncrementChallengeAttempts(ctx context.Context, tenantID
         AND NOT EXISTS (SELECT 1 FROM mail_verification_challenges newer WHERE newer.tenant_id = mail_verification_challenges.tenant_id AND newer.email = mail_verification_challenges.email AND newer.id > mail_verification_challenges.id)`, now.UTC(), tenantID, id, now.UTC()))
 }
 
+const consumeChallengeSQL = `UPDATE mail_verification_challenges SET consumed_at = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
+        AND NOT EXISTS (SELECT 1 FROM mail_verification_challenges newer WHERE newer.tenant_id = mail_verification_challenges.tenant_id AND newer.email = mail_verification_challenges.email AND newer.id > mail_verification_challenges.id)`
+
 func (r *SQLRepository) ConsumeChallenge(ctx context.Context, tenantID, id int64, now time.Time) error {
-	return requireChanged(r.db.ExecContext(ctx, `UPDATE mail_verification_challenges SET consumed_at = ?, updated_at = ? WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND consumed_at IS NULL AND expires_at > ? AND attempt_count < 5
-        AND NOT EXISTS (SELECT 1 FROM mail_verification_challenges newer WHERE newer.tenant_id = mail_verification_challenges.tenant_id AND newer.email = mail_verification_challenges.email AND newer.id > mail_verification_challenges.id)`, now.UTC(), now.UTC(), tenantID, id, now.UTC()))
+	now = now.UTC()
+	return requireChanged(r.db.ExecContext(ctx, consumeChallengeSQL, now, now, tenantID, id, now))
+}
+
+// ConfirmVerification 仅提交当前挑战和当前发件设置都匹配的验证。
+func (r *SQLRepository) ConfirmVerification(ctx context.Context, tenantID int64, challenge VerificationChallenge, now time.Time) (*DeliverySettings, error) {
+	tx, err := store.BeginSQLiteWriteTx(ctx, r.db)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now = now.UTC()
+	if err := requireChanged(tx.ExecContext(ctx, consumeChallengeSQL+` AND email = ? AND code_hash = ?`, now, now, tenantID, challenge.ID, now, challenge.Email, challenge.CodeHash)); err != nil {
+		return nil, err
+	}
+	var settings DeliverySettings
+	err = tx.GetContext(ctx, &settings, `UPDATE mail_delivery_settings SET sender_verified_at = ?, updated_at = ? WHERE tenant_id = ? AND sender_email = ? AND deleted_at IS NULL RETURNING `+settingsColumns, now, now, tenantID, challenge.Email)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &settings, nil
 }
 
 func (r *SQLRepository) CreateDelivery(ctx context.Context, tenantID int64, in Delivery) (*Delivery, error) {
@@ -122,10 +168,22 @@ func (r *SQLRepository) CreateDelivery(ctx context.Context, tenantID int64, in D
 	var delivery Delivery
 	err := r.db.GetContext(ctx, &delivery, `INSERT INTO resume_email_deliveries
         (tenant_id,resume_id,recipient_email,sender_email,subject,attachment_name,idempotency_key,request_hash,created_at,updated_at)
-        SELECT tenant_id,id,?,?,?,?,?,?,?,? FROM resumes WHERE tenant_id = ? AND id = ?
-        RETURNING `+deliveryColumns, in.ToEmail, in.ReplyToEmail, in.Subject, in.AttachmentName, in.IdempotencyKey, in.RequestHash, now, now, tenantID, in.ResumeID)
+        SELECT r.tenant_id,r.id,?,s.sender_email,?,?,?,?,?,? FROM resumes r
+        JOIN mail_delivery_settings s ON s.tenant_id = r.tenant_id
+        WHERE r.tenant_id = ? AND r.id = ? AND s.sender_email = ? AND s.sender_verified_at IS NOT NULL AND s.deleted_at IS NULL
+        RETURNING `+deliveryColumns, in.ToEmail, in.Subject, in.AttachmentName, in.IdempotencyKey, in.RequestHash, now, now, tenantID, in.ResumeID, in.ReplyToEmail)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if err := r.db.GetContext(ctx, &exists, `SELECT EXISTS(SELECT 1 FROM resumes WHERE tenant_id = ? AND id = ?)`, tenantID, in.ResumeID); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrNotFound
+		}
+		return nil, ErrSenderUnverified
+	}
 	if err != nil {
-		return nil, notFound(err)
+		return nil, err
 	}
 	return &delivery, nil
 }

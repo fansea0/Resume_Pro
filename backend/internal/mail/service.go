@@ -87,6 +87,9 @@ func (s *Service) SendVerificationCode(ctx context.Context, tenantID int64) erro
 	if !validDeliveryEmail(settings.Email) {
 		return ErrInvalidSender
 	}
+	if err := s.repo.CheckVerificationCooldown(ctx, tenantID, time.Now().UTC()); err != nil {
+		return err
+	}
 	number, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
 		return fmt.Errorf("mail: generate verification code: %w", err)
@@ -142,21 +145,11 @@ func (s *Service) ConfirmVerificationCode(ctx context.Context, tenantID int64, c
 		}
 		return nil, invalidVerification(tenantID)
 	}
-	now := time.Now().UTC()
-	if err := s.repo.ConsumeChallenge(ctx, tenantID, challenge.ID, now); err != nil {
-		if errors.Is(err, ErrConflict) {
-			return nil, invalidVerification(tenantID)
-		}
-		return nil, err
+	verified, err := s.repo.ConfirmVerification(ctx, tenantID, *challenge, time.Now().UTC())
+	if errors.Is(err, ErrConflict) {
+		return nil, invalidVerification(tenantID)
 	}
-	if err := s.repo.MarkEmailVerified(ctx, tenantID, settings.Email, now); err != nil {
-		if errors.Is(err, ErrConflict) {
-			return nil, invalidVerification(tenantID)
-		}
-		return nil, err
-	}
-	settings.VerifiedAt = &now
-	return settings, nil
+	return verified, err
 }
 
 type ResumeEmailInput struct {
@@ -212,7 +205,7 @@ func (s *Service) SendResumeEmail(ctx context.Context, tenantID int64, in Resume
 		len(in.AttachmentName) > maxAttachmentNameLength || !strings.HasSuffix(strings.ToLower(in.AttachmentName), ".pdf") || strings.ContainsAny(in.AttachmentName, "/\\\r\n\x00") {
 		return nil, ErrInvalidPDF
 	}
-	// 仓储的 INSERT ... SELECT 在一个隐式事务内检查归属、占用幂等键并提交 pending，不跨 SMTP 持锁。
+	// 原子插入重新检查简历归属和发件设置，并占用幂等键；不跨 SMTP 持锁。
 	delivery, err := s.repo.CreateDelivery(ctx, tenantID, Delivery{
 		ResumeID: in.ResumeID, ToEmail: in.RecipientEmail, ReplyToEmail: settings.Email, Subject: in.Subject,
 		AttachmentName: in.AttachmentName, IdempotencyKey: in.IdempotencyKey,
@@ -229,7 +222,7 @@ func (s *Service) SendResumeEmail(ctx context.Context, tenantID int64, in Resume
 		return nil, err
 	}
 	messageID, sendErr := s.send(ctx, tenantID, delivery.ID, Message{
-		From: s.config.FromAddress, To: in.RecipientEmail, ReplyTo: settings.Email, Subject: in.Subject,
+		From: s.config.FromAddress, To: in.RecipientEmail, ReplyTo: delivery.ReplyToEmail, Subject: in.Subject,
 		Text:           strings.TrimSpace(strings.TrimSpace(in.Intro) + "\n\n" + strings.TrimSpace(in.Signature)),
 		AttachmentName: in.AttachmentName, AttachmentContentType: in.AttachmentContentType, Attachment: in.PDF,
 	})

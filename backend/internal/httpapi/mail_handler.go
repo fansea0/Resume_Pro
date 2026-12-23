@@ -203,6 +203,14 @@ func decodeMailJSON(c *gin.Context, value any) bool {
 
 func decodeResumeEmail(c *gin.Context) (mail.ResumeEmailInput, error) {
 	const maxPartText = 16 << 10
+	contentTypes := c.Request.Header.Values("Content-Type")
+	if len(contentTypes) != 1 {
+		return mail.ResumeEmailInput{}, mail.ErrInvalidFields
+	}
+	mediaType, _, err := mime.ParseMediaType(contentTypes[0])
+	if err != nil || mediaType != "multipart/form-data" {
+		return mail.ResumeEmailInput{}, mail.ErrInvalidFields
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, mail.MaxPDFBytes+(128<<10))
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
