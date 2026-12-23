@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -100,14 +101,17 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (id string, err 
 	if err := client.Rcpt(to.Address); err != nil {
 		return "", err
 	}
-	writer, err := client.Data()
-	if err != nil {
+	if err := beginSMTPData(client.Text); err != nil {
 		return "", err
 	}
+	writer := client.Text.DotWriter()
 	if _, err := writer.Write(raw); err != nil {
 		return "", err
 	}
 	if err := writer.Close(); err != nil {
+		return "", &UnknownDeliveryError{Err: err}
+	}
+	if err := readSMTPDataReply(client.Text.R); err != nil {
 		var reply *textproto.Error
 		if errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600 {
 			return "", err
@@ -115,11 +119,62 @@ func (m *SMTPMailer) Send(ctx context.Context, message Message) (id string, err 
 		// DATA 终止符可能已到达服务端；丢失或异常的回执不能证明拒收。
 		return "", &UnknownDeliveryError{Err: err}
 	}
-	// net/smtp 不暴露 DATA 响应中的 provider ID。
+	// 只使用 DATA 状态码，不解析服务商私有的消息 ID。
 	if err := client.Quit(); err != nil {
 		return "", &AcceptedError{Err: err}
 	}
 	return "", nil
+}
+
+func beginSMTPData(conn *textproto.Conn) error {
+	id, err := conn.Cmd("DATA")
+	if err != nil {
+		return err
+	}
+	conn.StartResponse(id)
+	defer conn.EndResponse(id)
+	_, _, err = conn.ReadResponse(354)
+	return err
+}
+
+// net/textproto 的 ReadResponse 会丢失行结束信息，并拒绝无文本回执。
+func readSMTPDataReply(reader *bufio.Reader) error {
+	const invalidReply = textproto.ProtocolError("invalid SMTP DATA reply line")
+	var previousCode int
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err != nil {
+			return err
+		}
+		line, complete := bytes.CutSuffix(line, []byte("\r\n"))
+		if !complete || len(line) < 3 || bytes.IndexByte(line, '\r') >= 0 {
+			return invalidReply
+		}
+		var code int
+		for _, digit := range line[:3] {
+			if digit < '0' || digit > '9' {
+				return invalidReply
+			}
+			code = code*10 + int(digit-'0')
+		}
+		if code < 200 || code >= 600 || (previousCode != 0 && previousCode != code) {
+			return invalidReply
+		}
+		if len(line) > 3 {
+			switch line[3] {
+			case '-':
+				previousCode = code
+				continue
+			case ' ':
+			default:
+				return invalidReply
+			}
+		}
+		if code == 250 {
+			return nil
+		}
+		return &textproto.Error{Code: code, Msg: "unexpected SMTP DATA reply"}
+	}
 }
 
 func buildMIMEMessage(message Message) ([]byte, error) {
