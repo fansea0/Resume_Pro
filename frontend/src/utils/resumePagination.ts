@@ -5,6 +5,8 @@ interface BreakPoint {
 
 const SECTION = '[data-resume-section]';
 const TITLE = '[data-resume-section-title]';
+const HEADING = 'h1, h2, h3, h4, h5, h6';
+const CONTENT_UNIT = 'p, li, dl > div, dt + dd, [data-template-skills] > *, [data-template-tech-stack]';
 
 function after(element: Element, root: HTMLElement): BreakPoint {
   let child: Node = element;
@@ -60,36 +62,33 @@ function continued(root: HTMLElement, point: BreakPoint) {
 }
 
 function boundaries(root: HTMLElement) {
-  const primary: BreakPoint[] = [];
-  const header: BreakPoint[] = [];
-  const secondary: BreakPoint[] = [];
+  let header: BreakPoint | undefined;
+  const units: Array<{ element: Element; end: BreakPoint }> = [];
+  const append = (element: Element) => {
+    const end = after(element, root);
+    const last = units[units.length - 1]?.end;
+    if (end.node !== last?.node || end.offset !== last.offset) units.push({ element, end });
+  };
   const sections = Array.from(root.querySelectorAll<HTMLElement>(SECTION));
   const first = sections[0];
   if (first) {
     // 个人信息与独立联系方式作为整体，避免在二者之间分页。
     let group: Element = first;
     while (group.parentElement !== root) group = group.parentElement!;
-    if (group.previousElementSibling) header.push(after(group.previousElementSibling, root));
+    if (group.previousElementSibling) header = after(group.previousElementSibling, root);
   }
   for (const section of sections) {
     for (const body of section.children) {
       if (body.matches(TITLE)) continue;
-      for (const element of body.querySelectorAll('p, li, br, dt + dd, [data-template-skills] > *')) {
-        if (!element.closest('h1, h2, h3') && !element.matches('p:has(+ ul, + ol)')) secondary.push(after(element, root));
+      for (const element of body.querySelectorAll(CONTENT_UNIT)) {
+        // 列表项内的段落和子列表属于同一个要点；标题随第一个要点走。
+        if (element.parentElement?.closest(CONTENT_UNIT) || element.closest(HEADING) || !element.textContent?.trim()) continue;
+        append(element);
       }
-      primary.push(after(body, root));
+      append(body);
     }
   }
-  // 文档查询是先父后子；断点应按容器结束位置排序。
-  secondary.sort((a, b) => isBefore(root, a, b) ? -1 : isBefore(root, b, a) ? 1 : 0);
-  return { primary, header: header[0], secondary };
-}
-
-function isBefore(root: HTMLElement, a: BreakPoint, b: BreakPoint) {
-  const range = root.ownerDocument.createRange();
-  range.setStart(b.node, b.offset);
-  range.collapse(true);
-  return range.comparePoint(a.node, a.offset) < 0;
+  return { units, header };
 }
 
 function lastMatching<T>(values: T[], matches: (value: T) => boolean) {
@@ -103,17 +102,15 @@ function lastMatching<T>(values: T[], matches: (value: T) => boolean) {
   return lo - 1;
 }
 
-function textBreaks(root: HTMLElement, limit?: BreakPoint, start?: BreakPoint) {
+function textBreaks(unit: Element) {
   const result: BreakPoint[] = [];
-  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const range = root.ownerDocument.createRange();
+  const walker = unit.ownerDocument.createTreeWalker(unit, NodeFilter.SHOW_TEXT);
+  const range = unit.ownerDocument.createRange();
   let lastLine: number | undefined;
   let last: BreakPoint | undefined;
   for (let next = walker.nextNode(); next; next = walker.nextNode()) {
     const node = next as Text;
-    if (!node.data.trim() || node.parentElement?.closest('h1, h2, h3, svg, header')) continue;
-    if (start && isBefore(root, { node, offset: node.length }, start)) continue;
-    if (limit && !isBefore(root, { node, offset: 0 }, limit)) break;
+    if (!node.data.trim() || node.parentElement?.closest(`${HEADING}, svg, header`)) continue;
     // 不切开代理对、组合重音或 emoji；使用原始 DOM 的行位置而非按字符数估算。
     let offset = 0;
     for (const char of node.data.match(/\P{Mark}\p{Mark}*|\p{Mark}+/gu) ?? []) {
@@ -146,24 +143,24 @@ export function paginateResume(source: HTMLElement, measure: HTMLElement, pageHe
         pages.push(remaining);
         return pages;
       }
-      const { primary, secondary, header } = boundaries(remaining);
+      const { units, header } = boundaries(remaining);
       const fitsPrefix = (point: BreakPoint) => fits(fragment(remaining, undefined, point));
-      let point: BreakPoint | undefined = primary[lastMatching(primary, fitsPrefix)];
-      if (!point && header && fitsPrefix(header) && primary[0]) {
-        const next = continued(remaining, header);
-        const first = boundaries(next).primary[0];
-        if (first && fits(fragment(next, undefined, first))) point = header;
-      }
+      let point = units[lastMatching(units, ({ end }) => fitsPrefix(end))]?.end;
       if (!point) {
-        const inner = secondary.filter((candidate) => !primary[0] || isBefore(remaining, candidate, primary[0]));
-        point = inner[lastMatching(inner, fitsPrefix)];
+        const fitsHeader = header && fitsPrefix(header);
+        if (header && fitsHeader) {
+          const next = continued(remaining, header);
+          const first = boundaries(next).units[0];
+          if (first && fits(fragment(next, undefined, first.end))) point = header;
+        }
+        // 只有首个要点在空白页上仍放不下时，才允许在要点内部按行切分。
+        if (!point && units[0]) {
+          measure.replaceChildren(remaining);
+          const lines = textBreaks(units[0].element);
+          point = lines[lastMatching(lines, fitsPrefix)];
+        }
+        if (!point && fitsHeader) point = header;
       }
-      if (!point) {
-        measure.replaceChildren(remaining);
-        const lines = textBreaks(remaining, primary[0], header);
-        point = lines[lastMatching(lines, fitsPrefix)];
-      }
-      if (!point && header && fitsPrefix(header)) point = header;
       if (!point) throw new Error('简历存在无法放进 A4 的内容。');
       const page = fragment(remaining, undefined, point);
       const rest = continued(remaining, point);
