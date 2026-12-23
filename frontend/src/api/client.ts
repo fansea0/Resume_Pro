@@ -5,7 +5,7 @@ export class ApiError extends Error {
    * 服务端出错时用户只看到一句泛化文案，没有编号就没法定位到具体哪次请求、
    * 哪一步失败。把编号显示出来，用户报障时报这个编号即可在后端日志里查到。
    */
-  constructor(message: string, public readonly status: number, public readonly requestId?: string) {
+  constructor(message: string, public readonly status: number, public readonly requestId?: string, public readonly code?: number) {
     super(message);
     this.name = 'ApiError';
   }
@@ -19,21 +19,26 @@ export function onUnauthorized(listener: UnauthorizedListener) {
   return () => unauthorizedListeners.delete(listener);
 }
 
+function isEnvelope(body: unknown): body is { code: number; msg: string; data: unknown } {
+  return !!body && typeof body === 'object' && 'code' in body && typeof body.code === 'number'
+    && 'msg' in body && typeof body.msg === 'string' && 'data' in body;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
-  });
+  const headers = new Headers(init?.headers);
+  if (init?.body instanceof FormData) headers.delete('Content-Type');
+  else if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
 
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 401) {
-      unauthorizedListeners.forEach((listener) => listener());
-    }
-    throw new ApiError(body.error ?? '请求失败，请稍后重试。', response.status, body.request_id);
-  }
-
+  const response = await fetch(path, { ...init, credentials: 'include', headers });
   if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  if (response.status === 401) unauthorizedListeners.forEach((listener) => listener());
+
+  const body = response.ok ? await response.json() : await response.json().catch(() => null);
+  const envelope = isEnvelope(body) ? body : null;
+  if (!response.ok || (envelope && envelope.code !== 0)) {
+    const message = envelope?.msg || (typeof body?.error === 'string' ? body.error : '请求失败，请稍后重试。');
+    const requestId = body?.request_id || response.headers.get('X-Request-ID') || undefined;
+    throw new ApiError(message, response.status, requestId, envelope?.code);
+  }
+  return (envelope ? envelope.data : body) as T;
 }

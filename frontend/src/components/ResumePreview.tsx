@@ -12,6 +12,7 @@ interface ResumePreviewProps {
 export interface ResumePreviewHandle {
   preparePrint: () => Promise<void>;
   getPngSource: () => HTMLElement | null;
+  getPrintPages: () => HTMLElement[];
 }
 
 function waitForLayoutAssets(source: HTMLElement, signal: AbortSignal) {
@@ -42,7 +43,7 @@ export const ResumePreview = forwardRef<ResumePreviewHandle, ResumePreviewProps>
   const rulerRef = useRef<HTMLDivElement>(null);
   const pagesRef = useRef<HTMLDivElement>(null);
   const startLayout = useRef<() => Promise<void>>();
-  const current = useRef<{ work: Promise<void>; failed: boolean }>();
+  const current = useRef<{ work: Promise<void>; failed: boolean; pages?: HTMLElement[] }>();
   const [pageCount, setPageCount] = useState(0);
   const [status, setStatus] = useState<'pending' | 'ready' | 'error'>('pending');
 
@@ -72,6 +73,7 @@ export const ResumePreview = forwardRef<ResumePreviewHandle, ResumePreviewProps>
       const work = waitForLayoutAssets(source, signal).then(() => {
         if (signal.aborted) throw new Error('简历预览已经更新。');
         const pages = paginateResume(source, measure, ruler.getBoundingClientRect().height);
+        const papers: HTMLElement[] = [];
         output.replaceChildren(...pages.map((page) => {
           const sheet = output.ownerDocument.createElement('div');
           const paper = output.ownerDocument.createElement('div');
@@ -79,8 +81,10 @@ export const ResumePreview = forwardRef<ResumePreviewHandle, ResumePreviewProps>
           paper.className = 'resume-paper';
           paper.append(page);
           sheet.append(paper);
+          papers.push(paper);
           return sheet;
         }));
+        job.pages = papers;
         setPageCount(pages.length);
         setStatus('ready');
       });
@@ -104,6 +108,7 @@ export const ResumePreview = forwardRef<ResumePreviewHandle, ResumePreviewProps>
 
   useImperativeHandle(ref, () => ({
     getPngSource: () => sourceRef.current,
+    getPrintPages: () => current.current?.pages?.slice() ?? [],
     preparePrint: async () => {
       // 用户重试时重新尝试准备资源和分页。
       if (current.current?.failed) void startLayout.current?.();

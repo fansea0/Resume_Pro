@@ -6,6 +6,7 @@ import type { ResumeDocument } from '../types/resume';
 import { exportResumeMarkdown } from '../utils/exportResumeMarkdown';
 import { exportResumePng } from '../utils/exportResumePng';
 import { resumePrintTitle } from '../utils/resumePrint';
+import { ResumeEmailDialog } from './ResumeEmailDialog';
 import type { ResumePreviewHandle } from './ResumePreview';
 
 interface ResumeLibraryProps {
@@ -19,7 +20,7 @@ interface ResumeLibraryProps {
   previewRef?: RefObject<ResumePreviewHandle>;
 }
 
-type LibraryIconName = 'chevronDown' | 'close' | 'copy' | 'download' | 'image' | 'restore' | 'save' | 'trash';
+type LibraryIconName = 'chevronDown' | 'close' | 'copy' | 'download' | 'image' | 'mail' | 'restore' | 'save' | 'trash';
 
 function LibraryIcon({ name }: { name: LibraryIconName }) {
   const paths: Record<LibraryIconName, ReactNode> = {
@@ -28,6 +29,7 @@ function LibraryIcon({ name }: { name: LibraryIconName }) {
     copy: <><rect height="12" rx="1.5" width="10" x="8" y="8" /><path d="M6 16H5.5A1.5 1.5 0 0 1 4 14.5v-9A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5V6" /></>,
     download: <><path d="M12 3v11M8 10l4 4 4-4M5 19h14" /></>,
     image: <><rect height="15" rx="2" width="17" x="3.5" y="4.5" /><circle cx="8.5" cy="9" r="1.2" /><path d="m5.5 17 4.2-4 2.8 2.5 2.2-2 3.8 3.5" /></>,
+    mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>,
     restore: <><path d="M4 8.5V4.5m0 0h4m-4 0 3 3A8 8 0 1 1 5.7 15" /></>,
     save: <><path d="M5 4h12l2 2v14H5zM8 4v6h8V4M8 20v-6h8v6" /></>,
     trash: <><path d="M5 7h14M10 11v5M14 11v5M8 7l1-2h6l1 2M7 7l.8 12h8.4L17 7" /></>,
@@ -58,6 +60,8 @@ export function ResumeLibrary({ autosaveHandleRef, document, selectedId, onSelec
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [emailDialogOpen, setEmailDialogOpen] = useState(false);
+  const [sentAttachment, setSentAttachment] = useState<string>();
   const exportAreaRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -183,7 +187,10 @@ export function ResumeLibrary({ autosaveHandleRef, document, selectedId, onSelec
       <div className="resume-library__actions">
         <LibraryAction disabled={autosave.status === 'saving'} icon="copy" onClick={() => { onSelectedIdChange(null); void autosave.saveNow({ newDraft: true }); }}>新建并保存</LibraryAction>
         <LibraryAction disabled={autosave.status === 'saving'} icon="save" onClick={() => void autosave.saveNow()}>保存更改</LibraryAction>
+        <LibraryAction disabled={selectedId === null || exporting || exportingPdf} icon="mail" onClick={() => { setSentAttachment(undefined); setEmailDialogOpen(true); }} style={{ minHeight: '2.75rem' }} title={selectedId === null ? '请先保存简历' : '发送当前简历的 PDF 附件'}>一键投递</LibraryAction>
       </div>
+      {selectedId !== null && <ResumeEmailDialog resume={{ id: selectedId, document }} previewRef={previewRef} open={emailDialogOpen} onClose={() => setEmailDialogOpen(false)} onSent={(result) => setSentAttachment(result.attachmentName)} />}
+      {sentAttachment && !emailDialogOpen && <p className="resume-library__status" role="status">投递成功。附件：{sentAttachment}</p>}
       <div className="resume-library__sample">
         {confirmRestore ? (
           <>
