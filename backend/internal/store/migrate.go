@@ -157,6 +157,45 @@ CREATE TABLE IF NOT EXISTS agent_idempotency_keys (
   UNIQUE (api_key_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_idempotency_keys_expires ON agent_idempotency_keys(expires_at);
+CREATE TABLE IF NOT EXISTS mail_delivery_settings (
+  tenant_id INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  email TEXT NOT NULL DEFAULT '',
+  verified_at DATETIME,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mail_verification_challenges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at DATETIME NOT NULL,
+  consumed_at DATETIME,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_verification_lookup ON mail_verification_challenges(tenant_id, email, consumed_at, expires_at);
+CREATE TABLE IF NOT EXISTS resume_email_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  resume_id INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+  to_email TEXT NOT NULL,
+  reply_to_email TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  attachment_name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+  idempotency_key TEXT NOT NULL CHECK (idempotency_key <> ''),
+  request_hash TEXT NOT NULL DEFAULT '',
+  provider_message_id TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  sent_at DATETIME,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resume_email_deliveries_idempotency_key ON resume_email_deliveries(idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_resume_email_deliveries_status ON resume_email_deliveries(tenant_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_resume_email_deliveries_tenant_created ON resume_email_deliveries(tenant_id, created_at DESC);
 `
 
 // Migrate applies the application's idempotent SQLite schema migrations.

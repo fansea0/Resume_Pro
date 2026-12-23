@@ -1,0 +1,205 @@
+package mail
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net"
+	stdmail "net/mail"
+	"net/smtp"
+	"net/textproto"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type SMTPMailer struct{ config Config }
+
+func NewSMTPMailer(config Config) *SMTPMailer { return &SMTPMailer{config: config} }
+
+var _ Mailer = (*SMTPMailer)(nil)
+
+func (m *SMTPMailer) Send(ctx context.Context, message Message) (id string, err error) {
+	if !m.config.Enabled {
+		return "", errors.New("mail: disabled")
+	}
+	if message.From == "" {
+		message.From = m.config.FromAddress
+	}
+	raw, err := buildMIMEMessage(message)
+	if err != nil {
+		return "", err
+	}
+	from, err := stdmail.ParseAddress(message.From)
+	if err != nil {
+		return "", err
+	}
+	to, err := stdmail.ParseAddress(message.To)
+	if err != nil {
+		return "", err
+	}
+	timeout := m.config.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(m.config.Host, strconv.Itoa(m.config.Port)))
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return "", err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	client, err := smtp.NewClient(conn, m.config.Host)
+	if err != nil {
+		return "", err
+	}
+	// Extension 会吞掉 EHLO/HELO 错误，先显式握手以保留原始错误。
+	if err := client.Hello("localhost"); err != nil {
+		return "", err
+	}
+	if m.config.StartTLS {
+		if ok, _ := client.Extension("STARTTLS"); !ok {
+			return "", errors.New("mail: SMTP server does not support STARTTLS")
+		}
+		if err := client.StartTLS(&tls.Config{ServerName: m.config.Host, MinVersion: tls.VersionTLS12}); err != nil {
+			return "", err
+		}
+	}
+	if m.config.Username != "" {
+		if err := client.Auth(smtp.PlainAuth("", m.config.Username, m.config.Password, m.config.Host)); err != nil {
+			return "", err
+		}
+	}
+	if err := client.Mail(from.Address); err != nil {
+		return "", err
+	}
+	if err := client.Rcpt(to.Address); err != nil {
+		return "", err
+	}
+	writer, err := client.Data()
+	if err != nil {
+		return "", err
+	}
+	if _, err := writer.Write(raw); err != nil {
+		return "", err
+	}
+	if err := writer.Close(); err != nil {
+		return "", err
+	}
+	// net/smtp 不暴露 DATA 响应中的 provider ID。
+	return "", client.Quit()
+}
+
+func buildMIMEMessage(message Message) ([]byte, error) {
+	for _, value := range []string{message.From, message.ReplyTo, message.To, message.Subject, message.AttachmentName, message.AttachmentContentType} {
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return nil, errors.New("mail: invalid header value")
+		}
+	}
+	var buf bytes.Buffer
+	mixed := multipart.NewWriter(&buf)
+	for _, header := range [][2]string{{"From", message.From}, {"To", message.To}, {"Reply-To", message.ReplyTo}} {
+		if header[0] == "Reply-To" && header[1] == "" {
+			continue
+		}
+		address, err := stdmail.ParseAddress(header[1])
+		if err != nil {
+			return nil, err
+		}
+		// 地址不带名称时使用普通邮箱格式。
+		value := address.Address
+		if address.Name != "" {
+			value = address.String()
+		}
+		buf.WriteString(header[0] + ": " + value + "\r\n")
+	}
+	buf.WriteString("Subject: " + mime.QEncoding.Encode("UTF-8", message.Subject) + "\r\n")
+	buf.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
+	buf.WriteString("MIME-Version: 1.0\r\nContent-Type: " + mime.FormatMediaType("multipart/mixed", map[string]string{"boundary": mixed.Boundary()}) + "\r\n\r\n")
+	if message.Text != "" && message.HTML != "" {
+		var alternativeBody bytes.Buffer
+		alternative := multipart.NewWriter(&alternativeBody)
+		if err := writeTextPart(alternative, "text/plain", message.Text); err != nil {
+			return nil, err
+		}
+		if err := writeTextPart(alternative, "text/html", message.HTML); err != nil {
+			return nil, err
+		}
+		if err := alternative.Close(); err != nil {
+			return nil, err
+		}
+		header := textproto.MIMEHeader{"Content-Type": {mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": alternative.Boundary()})}}
+		part, err := mixed.CreatePart(header)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := part.Write(alternativeBody.Bytes()); err != nil {
+			return nil, err
+		}
+	} else {
+		kind, body := "text/plain", message.Text
+		if message.HTML != "" {
+			kind, body = "text/html", message.HTML
+		}
+		if err := writeTextPart(mixed, kind, body); err != nil {
+			return nil, err
+		}
+	}
+	if len(message.Attachment) > 0 {
+		if message.AttachmentName == "" {
+			return nil, errors.New("mail: attachment name is required")
+		}
+		contentType := message.AttachmentContentType
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		mediaType, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			return nil, err
+		}
+		header := textproto.MIMEHeader{
+			"Content-Type":              {mime.FormatMediaType(mediaType, params)},
+			"Content-Disposition":       {mime.FormatMediaType("attachment", map[string]string{"filename": message.AttachmentName})},
+			"Content-Transfer-Encoding": {"base64"},
+		}
+		part, err := mixed.CreatePart(header)
+		if err != nil {
+			return nil, err
+		}
+		// 57 字节编码后为 76 字符，符合 MIME base64 行长限制。
+		for offset := 0; offset < len(message.Attachment); offset += 57 {
+			end := min(offset+57, len(message.Attachment))
+			if _, err := io.WriteString(part, base64.StdEncoding.EncodeToString(message.Attachment[offset:end])+"\r\n"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := mixed.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeTextPart(writer *multipart.Writer, mediaType, body string) error {
+	part, err := writer.CreatePart(textproto.MIMEHeader{"Content-Type": {mediaType + "; charset=UTF-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+	if err != nil {
+		return err
+	}
+	encoder := quotedprintable.NewWriter(part)
+	if _, err := io.WriteString(encoder, body); err != nil {
+		return err
+	}
+	return encoder.Close()
+}
