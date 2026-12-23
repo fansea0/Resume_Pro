@@ -14,18 +14,20 @@ interface ResumeEmailDialogProps {
 }
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const VERIFICATION_COOLDOWN_FALLBACK = 60;
+const SMTP_SEND_FAILED = 50201;
 const touchTarget = { minHeight: '2.75rem' };
 
 export function ResumeEmailDialog({ open, ...props }: ResumeEmailDialogProps) {
   const retryUntil = useRef(0);
-  return open ? <EmailForm {...props} retryUntil={retryUntil} /> : null;
+  const attempts = useRef(new Map<string, string>());
+  return open ? <EmailForm {...props} retryUntil={retryUntil} attempts={attempts.current} /> : null;
 }
 
-function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<ResumeEmailDialogProps, 'open'> & { retryUntil: { current: number } }) {
+function EmailForm({ resume, previewRef, onClose, onSent, retryUntil, attempts }: Omit<ResumeEmailDialogProps, 'open'> & { retryUntil: { current: number }; attempts: Map<string, string> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const senderInput = useRef<HTMLInputElement>(null);
   const lock = useRef(false);
-  const attempt = useRef<ResumeEmailDialogProps['resume'] & { key: string }>();
   const activeResume = useRef(resume);
   activeResume.current = resume;
   const headingId = useId();
@@ -79,6 +81,11 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
     });
   }
 
+  function startCooldown(seconds: number) {
+    retryUntil.current = Date.now() + seconds * 1000;
+    setRetryIn(seconds);
+  }
+
   function requestCode() {
     if (!settings || retryUntil.current > Date.now() || !senderInput.current?.reportValidity()) return;
     run('code', async () => {
@@ -90,9 +97,16 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
         setSenderEmail(saved.senderEmail);
         if (saved.senderVerified) return;
       }
-      const { retryAfter } = await sendVerificationCode();
-      retryUntil.current = Date.now() + retryAfter * 1000;
-      setRetryIn(retryAfter);
+      try {
+        const { retryAfter } = await sendVerificationCode();
+        startCooldown(retryAfter);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 429) {
+          // 当前服务端限流错误可能未附带剩余秒数，此时按完整频控窗口等待。
+          startCooldown(error.retryAfter ?? VERIFICATION_COOLDOWN_FALLBACK);
+        }
+        throw error;
+      }
       setCode('');
       setNotice('验证码已发送，请查收邮件。');
     }, '无法发送验证码，请稍后重试。');
@@ -109,7 +123,6 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
   }
 
   function changeField(field: keyof typeof form, value: string) {
-    attempt.current = undefined;
     setForm((current) => ({ ...current, [field]: value }));
   }
 
@@ -134,13 +147,31 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
       if (!stillCurrent() || currentPages.length !== pages.length || pages.some((page, index) => page !== currentPages[index])) return layoutError();
       if (pdf.size > MAX_PDF_BYTES) return setError({ message: 'PDF 附件超过 10 MiB，请减少简历图片后重试。' });
 
-      // 请求结果未知时，当前未修改的表单用同一幂等键重试。
-      if (attempt.current?.id !== resume.id || attempt.current.document !== resume.document) {
-        attempt.current = { ...resume, key: window.crypto.randomUUID() };
+      const fingerprint = JSON.stringify([
+        resume.id, resume.document, form.recipientEmail.trim().toLowerCase(), form.subject.trim(), form.intro, form.signature,
+      ]);
+      const idempotencyKey = attempts.get(fingerprint) ?? window.crypto.randomUUID();
+      attempts.set(fingerprint, idempotencyKey);
+      let sent: ResumeEmailResult;
+      try {
+        sent = await sendResumeEmail(resume.id, { ...form, idempotencyKey, pdf, attachmentName });
+      } catch (error) {
+        // 只有后端 SMTP 失败是确定结果，不能把网关 502 当作投递失败。
+        if (error instanceof ApiError && error.status === 502 && error.code === SMTP_SEND_FAILED) {
+          attempts.delete(fingerprint);
+        }
+        throw error;
       }
-      const sent = await sendResumeEmail(resume.id, { ...form, idempotencyKey: attempt.current.key, pdf, attachmentName });
+      if (sent?.status === 'failed') {
+        attempts.delete(fingerprint);
+        return setError({ message: '投递失败，请稍后重试。' });
+      }
+      if (sent?.status !== 'sent' && sent?.status !== 'pending') throw new Error('无法确认投递结果。');
       setResult(sent);
-      if (sent.status === 'sent') onSent(sent);
+      if (sent.status === 'sent') {
+        attempts.delete(fingerprint);
+        onSent(sent);
+      }
     }, '投递未完成，请稍后重试。');
   }
 

@@ -49,7 +49,7 @@ interface ResumeEmailInput {
 
 export interface ResumeEmailResult {
   deliveryId: number;
-  status: 'sent' | 'pending';
+  status: 'sent' | 'pending' | 'failed';
   attachmentName: string;
 }
 

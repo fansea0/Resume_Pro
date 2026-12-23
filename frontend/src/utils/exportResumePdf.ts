@@ -4,7 +4,16 @@ import { resumePrintTitle } from './resumePrint';
 const EXPORT_SCALE = 2;
 
 export function resumePdfFilename(title: string): string {
-  return `${resumePrintTitle(title)}.pdf`;
+  const suffix = '.pdf';
+  const encoder = new TextEncoder();
+  let bytes = suffix.length;
+  let name = '';
+  for (const character of resumePrintTitle(title)) {
+    bytes += encoder.encode(character).length;
+    if (bytes > 255) break;
+    name += character;
+  }
+  return name + suffix;
 }
 
 export async function exportResumePdf(pages: HTMLElement[], title: string): Promise<Blob> {
