@@ -6,7 +6,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { ResumeEditor } from './components/ResumeEditor';
 import { ResumeDrafts } from './components/ResumeDrafts';
 import { ResumeLibrary } from './components/ResumeLibrary';
-import { ResumePreview } from './components/ResumePreview';
+import { ResumePreview, type ResumePreviewHandle } from './components/ResumePreview';
 import type { LocateRequest, LocateTarget } from './components/ResumeLocate';
 import { TemplateGallery } from './components/TemplateGallery';
 import { TemplateAdmin } from './components/TemplateAdmin';
@@ -103,7 +103,7 @@ export default function App() {
   // 若改成每次渲染新建对象，用户每敲一个字编辑器都会被拽回被定位的区块。
   const [locateRequest, setLocateRequest] = useState<LocateRequest>();
   const locateNonce = useRef(0);
-  const previewRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<ResumePreviewHandle>(null);
   const resumeAutosaveRef = useRef<ResumeAutosaveHandle | null>(null);
   const isMounted = useRef(false);
   const sessionEpoch = useRef(0);

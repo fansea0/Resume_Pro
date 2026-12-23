@@ -5,6 +5,7 @@ import { templateRegistry } from '../templates/registry';
 import type { ResumeDocument } from '../types/resume';
 import { exportResumeMarkdown } from '../utils/exportResumeMarkdown';
 import { exportResumePng } from '../utils/exportResumePng';
+import type { ResumePreviewHandle } from './ResumePreview';
 
 interface ResumeLibraryProps {
   autosaveHandleRef?: Ref<ResumeAutosaveHandle>;
@@ -14,7 +15,7 @@ interface ResumeLibraryProps {
   onChange: (document: ResumeDocument) => void;
   onRestoreSample: () => void;
   onSelect: (document: ResumeDocument) => void;
-  previewRef?: RefObject<HTMLElement>;
+  previewRef?: RefObject<ResumePreviewHandle>;
 }
 
 type LibraryIconName = 'chevronDown' | 'close' | 'copy' | 'download' | 'image' | 'restore' | 'save' | 'trash';
@@ -54,6 +55,7 @@ export function ResumeLibrary({ autosaveHandleRef, document, selectedId, onSelec
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportAreaRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -113,14 +115,31 @@ export function ResumeLibrary({ autosaveHandleRef, document, selectedId, onSelec
     } catch { setError('删除失败，请稍后重试。'); } finally { setDeleting(false); }
   };
 
+  const exportPdf = async () => {
+    setExportMenuOpen(false);
+    setExportingPdf(true);
+    setError(null);
+    try {
+      const preview = previewRef?.current;
+      if (!preview) throw new Error('简历预览尚未准备好。');
+      await preview.preparePrint();
+      if (previewRef?.current === preview) window.print();
+    } catch {
+      setError('无法准备打印，请检查简历图片后重试。');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const exportPng = async () => {
-    if (!previewRef?.current) {
+    const source = previewRef?.current?.getPngSource();
+    if (!source) {
       setError('简历预览尚未准备好，请稍后重试。');
       return;
     }
     setExporting(true); setError(null);
     try {
-      await exportResumePng(previewRef.current, document.title);
+      await exportResumePng(source, document.title);
     } catch {
       setError('导出 PNG 失败，请稍后重试。');
     } finally { setExporting(false); }
@@ -140,13 +159,13 @@ export function ResumeLibrary({ autosaveHandleRef, document, selectedId, onSelec
         <h2>简历管理</h2>
         <div className="resume-library__export" ref={exportAreaRef}>
           <div className="resume-library__export-primary">
-            <LibraryAction disabled={exporting} icon="download" onClick={() => window.print()}>导出 PDF</LibraryAction>
-            <LibraryAction aria-expanded={exportMenuOpen} aria-haspopup="menu" aria-label="更多导出格式" className="resume-library__export-toggle" disabled={exporting} icon="chevronDown" onClick={() => setExportMenuOpen((open) => !open)} />
+            <LibraryAction disabled={exporting || exportingPdf} icon="download" onClick={() => void exportPdf()}>{exportingPdf ? '正在排版…' : '导出 PDF'}</LibraryAction>
+            <LibraryAction aria-expanded={exportMenuOpen} aria-haspopup="menu" aria-label="更多导出格式" className="resume-library__export-toggle" disabled={exporting || exportingPdf} icon="chevronDown" onClick={() => setExportMenuOpen((open) => !open)} />
           </div>
           {exportMenuOpen && (
             <div className="resume-library__export-menu" role="menu">
-              <LibraryAction disabled={exporting} icon="image" onClick={() => { setExportMenuOpen(false); void exportPng(); }} role="menuitem">{exporting ? '正在导出…' : '导出 PNG'}</LibraryAction>
-              <LibraryAction disabled={exporting} icon="download" onClick={() => { setExportMenuOpen(false); exportMarkdown(); }} role="menuitem">导出 Markdown</LibraryAction>
+              <LibraryAction disabled={exporting || exportingPdf} icon="image" onClick={() => { setExportMenuOpen(false); void exportPng(); }} role="menuitem">{exporting ? '正在导出…' : '导出 PNG'}</LibraryAction>
+              <LibraryAction disabled={exporting || exportingPdf} icon="download" onClick={() => { setExportMenuOpen(false); exportMarkdown(); }} role="menuitem">导出 Markdown</LibraryAction>
             </div>
           )}
         </div>
