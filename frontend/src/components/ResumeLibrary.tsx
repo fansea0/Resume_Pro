@@ -5,6 +5,7 @@ import { templateRegistry } from '../templates/registry';
 import type { ResumeDocument } from '../types/resume';
 import { exportResumeMarkdown } from '../utils/exportResumeMarkdown';
 import { exportResumePng } from '../utils/exportResumePng';
+import { resumePrintTitle } from '../utils/resumePrint';
 import type { ResumePreviewHandle } from './ResumePreview';
 
 interface ResumeLibraryProps {
@@ -123,7 +124,15 @@ export function ResumeLibrary({ autosaveHandleRef, document, selectedId, onSelec
       const preview = previewRef?.current;
       if (!preview) throw new Error('简历预览尚未准备好。');
       await preview.preparePrint();
-      if (previewRef?.current === preview) window.print();
+      if (previewRef?.current === preview) {
+        const previousTitle = window.document.title;
+        window.document.title = resumePrintTitle(document.title);
+        try {
+          window.print();
+        } finally {
+          window.document.title = previousTitle;
+        }
+      }
     } catch {
       setError('无法准备打印，请检查简历图片后重试。');
     } finally {
