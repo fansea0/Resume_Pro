@@ -157,6 +157,20 @@ CREATE TABLE IF NOT EXISTS agent_idempotency_keys (
   UNIQUE (api_key_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_idempotency_keys_expires ON agent_idempotency_keys(expires_at);
+CREATE TABLE IF NOT EXISTS mail_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  resume_id INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  intro TEXT NOT NULL DEFAULT '',
+  signature TEXT NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  deleted_at DATETIME,
+  UNIQUE (tenant_id, resume_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_mail_templates_recent ON mail_templates(tenant_id, updated_at DESC, id DESC) WHERE deleted_at IS NULL;
 CREATE TABLE IF NOT EXISTS mail_delivery_settings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE CASCADE,

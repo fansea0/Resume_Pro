@@ -1,5 +1,22 @@
 import { apiFetch } from './client';
 
+export type MailCopy = { subject: string; intro: string; signature: string };
+export type MailTemplate = MailCopy & { name: string; resumeId: number; id: number };
+
+export function listMailTemplates() {
+  return apiFetch<MailTemplate[]>('/api/mail/templates');
+}
+
+export function saveMailTemplate(resumeId: number, template: MailCopy & { name: string }) {
+  return apiFetch<MailTemplate>(`/api/resumes/${resumeId}/mail-templates`, {
+    method: 'POST', body: JSON.stringify(template),
+  });
+}
+
+export function deleteMailTemplate(id: number) {
+  return apiFetch<null>(`/api/mail/templates/${id}`, { method: 'DELETE' });
+}
+
 export interface MailSettingsInput {
   senderEmail: string;
   defaultSubject: string;

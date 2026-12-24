@@ -97,6 +97,16 @@ body { margin: 0; }
 .resume-library__heading, .resume-library__actions { align-items: center; display: flex; gap: .6rem; justify-content: space-between; }
 .resume-library__actions { justify-content: flex-start; }
 .resume-library__export { position: relative; }
+.mail-copy { display: grid; gap: .45rem; min-width: 0; border-block: 1px solid #dce5f1; padding: .6rem 0; }
+.mail-copy__heading, .mail-copy__save, .mail-copy__options { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.mail-copy__heading { justify-content: space-between; font-size: .85rem; }
+.mail-copy__options button { min-height: 2.75rem; max-width: 100%; overflow-wrap: anywhere; }
+.mail-copy__options button[aria-pressed="true"] { background: #145db8; color: white; }
+.mail-copy__save { align-items: end; }
+.mail-copy__save label { flex: 1 1 13rem; min-width: 0; }
+.mail-copy__heading button { background: transparent; padding-inline: 0; }
+.mail-copy__heading .editor-field__hint { flex: 1 1 12rem; }
+
 .resume-library__export-primary { display: inline-flex; }
 .resume-library__export-primary .resume-library__action-button:first-child { border-bottom-right-radius: 0; border-top-right-radius: 0; }
 .resume-library__export-toggle { border-bottom-left-radius: 0; border-left: 1px solid rgba(0, 113, 227, .3); border-top-left-radius: 0; padding: .45rem .4rem; }

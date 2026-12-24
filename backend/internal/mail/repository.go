@@ -14,6 +14,9 @@ import (
 
 // Repository 定义邮件业务的数据访问边界。
 type Repository interface {
+	ListTemplates(ctx context.Context, tenantID int64) ([]Template, error)
+	UpsertTemplate(ctx context.Context, tenantID int64, in Template) (*Template, error)
+	DeleteTemplate(ctx context.Context, tenantID, id int64) error
 	GetSettings(ctx context.Context, tenantID int64) (*DeliverySettings, error)
 	DeleteSettings(ctx context.Context, tenantID int64) error
 	UpsertSettings(ctx context.Context, tenantID int64, in DeliverySettings) (*DeliverySettings, error)

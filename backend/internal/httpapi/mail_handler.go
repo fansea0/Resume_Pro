@@ -61,6 +61,64 @@ func writeMailError(c *gin.Context, status, code int, msg string, err error) {
 	writeError(c, status, msg, err)
 }
 
+func (h mailHandler) listTemplates(c *gin.Context) {
+	tenantID, ok := h.tenant(c)
+	if !ok {
+		return
+	}
+	items, err := h.service.ListTemplates(c.Request.Context(), tenantID)
+	if err != nil {
+		handleMailError(c, err)
+		return
+	}
+	writeJSON(c, http.StatusOK, mailResponse{Msg: "ok", Data: items})
+}
+
+func (h mailHandler) saveTemplate(c *gin.Context) {
+	tenantID, ok := h.tenant(c)
+	if !ok {
+		return
+	}
+	resumeID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	var in struct {
+		Name      string `json:"name"`
+		Subject   string `json:"subject"`
+		Intro     string `json:"intro"`
+		Signature string `json:"signature"`
+	}
+	if err != nil || resumeID < 1 || !decodeMailJSON(c, &in) {
+		handleMailError(c, mail.ErrInvalidFields)
+		return
+	}
+	saved, err := h.service.SaveTemplate(c.Request.Context(), tenantID, mail.Template{ResumeID: resumeID, Name: in.Name, Subject: in.Subject, Intro: in.Intro, Signature: in.Signature})
+	if err != nil {
+		handleMailError(c, err)
+		return
+	}
+	writeJSON(c, http.StatusOK, mailResponse{Msg: "ok", Data: saved})
+}
+
+func (h mailHandler) deleteTemplate(c *gin.Context) {
+	tenantID, ok := h.tenant(c)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id < 1 {
+		handleMailError(c, mail.ErrInvalidFields)
+		return
+	}
+	if err = h.service.DeleteTemplate(c.Request.Context(), tenantID, id); err != nil {
+		if errors.Is(err, mail.ErrNotFound) {
+			writeMailError(c, http.StatusNotFound, 40402, "邮件模板不存在", nil)
+			return
+		}
+		handleMailError(c, err)
+		return
+	}
+	writeJSON(c, http.StatusOK, mailResponse{Msg: "ok"})
+}
+
 func (h mailHandler) getSettings(c *gin.Context) {
 	tenantID, ok := h.tenant(c)
 	if !ok {

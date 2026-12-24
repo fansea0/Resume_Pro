@@ -122,6 +122,9 @@ func NewRouter(authRepository *auth.Repository, resumeRepository *resume.Reposit
 
 	mailHandler := mailHandler{service: config.MailService}
 	mailRoutes := router.Group("/api", mailErrorEnvelope, requireAuthentication(service))
+	mailRoutes.GET("/mail/templates", mailHandler.listTemplates)
+	mailRoutes.POST("/resumes/:id/mail-templates", mailHandler.saveTemplate)
+	mailRoutes.DELETE("/mail/templates/:id", mailHandler.deleteTemplate)
 	mailRoutes.GET("/mail/settings", mailHandler.getSettings)
 	mailRoutes.PUT("/mail/settings", mailHandler.saveSettings)
 	mailRoutes.POST("/mail/settings/verification/send", mailHandler.sendVerification)

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ApiError } from '../api/client';
-import { confirmVerificationCode, getMailSettings, saveMailSettings, sendResumeEmail, sendVerificationCode, type MailSettings, type ResumeEmailResult } from '../api/mail';
+import { deleteMailTemplate, listMailTemplates, saveMailTemplate, type MailCopy, type MailTemplate, confirmVerificationCode, getMailSettings, saveMailSettings, sendResumeEmail, sendVerificationCode, type MailSettings, type ResumeEmailResult } from '../api/mail';
+import { roleTemplates } from '../utils/mailTemplates';
 import type { ResumeDocument } from '../types/resume';
 import { exportResumePdf, resumePdfFilename } from '../utils/exportResumePdf';
 import type { ResumePreviewHandle } from './ResumePreview';
@@ -19,6 +20,14 @@ const SMTP_SEND_FAILED = 50201;
 const ATTEMPT_STORAGE_PREFIX = 'resumepro:mail-attempt:v1:';
 
 type DefaultTemplate = Pick<MailSettings, 'defaultSubject' | 'defaultIntro' | 'defaultSignature'>;
+
+function copyFields({ subject, intro, signature }: MailCopy): MailCopy {
+  return { subject, intro, signature };
+}
+
+function defaultCopy(settings: MailSettings): MailCopy {
+  return { subject: settings.defaultSubject, intro: settings.defaultIntro, signature: settings.defaultSignature };
+}
 
 async function emailAttemptStorageKey(values: unknown[]) {
   const snapshot = JSON.stringify(values, (_key, value) => {
@@ -49,7 +58,7 @@ const touchTarget = { minHeight: '2.75rem' };
 
 export function ResumeEmailDialog({ open, ...props }: ResumeEmailDialogProps) {
   const retryUntil = useRef(0);
-  return open ? <EmailForm {...props} retryUntil={retryUntil} /> : null;
+  return open ? <EmailForm key={props.resume.id} {...props} retryUntil={retryUntil} /> : null;
 }
 
 function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<ResumeEmailDialogProps, 'open'> & { retryUntil: { current: number } }) {
@@ -65,7 +74,13 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
   const [defaultDraft, setDefaultDraft] = useState<DefaultTemplate>();
   const [code, setCode] = useState('');
   const [form, setForm] = useState({ recipientEmail: '', subject: '', intro: '', signature: '' });
-  const [busy, setBusy] = useState<'code' | 'verify' | 'delivery' | 'settings'>();
+  const [templates, setTemplates] = useState<MailTemplate[]>([]);
+  const [selected, setSelected] = useState('');
+  const [templateName, setTemplateName] = useState<string>();
+  const [presets] = useState(() => roleTemplates(resume.document));
+  const currentTemplates = templates.filter((item) => item.resumeId === resume.id);
+  const selectedTemplate = currentTemplates.find((item) => selected === `saved:${item.id}`);
+  const [busy, setBusy] = useState<'code' | 'verify' | 'delivery' | 'settings' | 'template'>();
   const [retryIn, setRetryIn] = useState(() => Math.max(0, Math.ceil((retryUntil.current - Date.now()) / 1000)));
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const [notice, setNotice] = useState('');
@@ -83,11 +98,16 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
 
   useEffect(() => {
     let active = true;
-    getMailSettings().then((value) => {
+    Promise.all([getMailSettings(), listMailTemplates().catch(() => null)]).then(([value, items]) => {
       if (!active) return;
       setSettings(value);
       setSenderEmail(value.senderEmail);
-      setForm({ recipientEmail: '', subject: value.defaultSubject, intro: value.defaultIntro, signature: value.defaultSignature });
+      setTemplates(items ?? []);
+      if (!items) setError({ message: '个人模板加载失败，暂用推荐文案，请核对后再投递。' });
+      const saved = items?.find((item) => item.resumeId === resume.id);
+      const initial = saved ?? presets[0] ?? defaultCopy(value);
+      setSelected(saved ? `saved:${saved.id}` : presets[0]?.name ?? 'default');
+      setForm({ recipientEmail: '', ...copyFields(initial) });
     }).catch((err: unknown) => {
       if (active) setError(mailError(err, '无法加载邮箱设置，请关闭弹窗后重试。'));
     });
@@ -179,6 +199,38 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
     }, '无法保存默认模板，请稍后重试。');
   }
 
+  function applyTemplate(key: string, template: MailCopy) {
+    setForm((draft) => ({ ...draft, ...copyFields(template) }));
+    setSelected(key);
+    setTemplateName(undefined);
+    setError(undefined);
+    setNotice('已填入主题、正文和署名。');
+  }
+
+  function saveTemplate() {
+    const name = templateName?.trim();
+    if (!name || !form.subject.trim()) return;
+    if (currentTemplates.some((item) => item.name === name) && !window.confirm(`覆盖当前简历的「${name}」模板？`)) return;
+    run('template', async () => {
+      const saved = await saveMailTemplate(resume.id, { name, ...copyFields(form) });
+      setTemplates((all) => [saved, ...all.filter((item) => item.id !== saved.id)]);
+      setSelected(`saved:${saved.id}`);
+      setTemplateName(undefined);
+      setNotice('已保存，下次打开这份简历时自动填入。');
+    }, '无法保存投递模板，请稍后重试。');
+  }
+
+  function removeTemplate(template: MailTemplate) {
+    if (!window.confirm(`删除「${template.name}」模板？本次草稿会保留。`)) return;
+    run('template', async () => {
+      await deleteMailTemplate(template.id);
+      setTemplates((all) => all.filter((item) => item.id !== template.id));
+      setSelected('');
+      setTemplateName(undefined);
+      setNotice('模板已删除，本次草稿已保留。');
+    }, '无法删除投递模板，请稍后重试。');
+  }
+
   function changeSender() {
     if (!settings) return;
     setChangingSender(!changingSender);
@@ -194,7 +246,7 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
 
   function deliver(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!verified || result || !form.recipientEmail.trim() || !form.subject.trim()) return;
+    if (!verified || result || templateName !== undefined || !form.recipientEmail.trim() || !form.subject.trim()) return;
     run('delivery', async () => {
       const preview = previewRef?.current;
       const stillCurrent = () => previewRef?.current === preview
@@ -274,8 +326,27 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
             </label>
             {(verified || changingSender) && <button onClick={changeSender} style={touchTarget} title={changingSender ? '继续使用原已验证邮箱' : '编辑新地址并重新验证发件邮箱'} type="button">{changingSender ? '取消更换' : '更换发件邮箱'}</button>}
             {verified ? <>
+              <section className="mail-copy" aria-label="投递模板">
+                <div className="mail-copy__heading">
+                  <strong>投递模板</strong>
+                  <button type="button" style={touchTarget} title="把本次文案保存到当前简历" onClick={() => setTemplateName(selectedTemplate?.name ?? '')}>保存为模板</button>
+                </div>
+                <div className="mail-copy__options">
+                  {currentTemplates.map((item) => <button key={item.id} type="button" aria-pressed={item.id === selectedTemplate?.id} title={`填入${item.name}的邮件文案`} onClick={() => applyTemplate(`saved:${item.id}`, item)}><span aria-hidden="true">我的 · </span>{item.name}</button>)}
+                  {presets.map((item) => <button key={item.name} type="button" aria-pressed={selected === item.name} title={`填入${item.name}的推荐文案`} onClick={() => applyTemplate(item.name, item)}>{item.name}</button>)}
+                  <button type="button" aria-pressed={selected === 'default'} title="使用邮件设置中的通用默认模板" onClick={() => applyTemplate('default', defaultCopy(settings))}>通用默认</button>
+                </div>
+                {templateName !== undefined ? <div className="mail-copy__save">
+                  <label className="editor-field"><span>模板名称</span><input maxLength={60} placeholder="例如：全栈 · 内推" value={templateName} onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }} onChange={(event) => setTemplateName(event.target.value)} /></label>
+                  <button type="button" style={touchTarget} disabled={!templateName.trim() || !form.subject.trim()} onClick={saveTemplate}>保存模板</button>
+                  <button type="button" style={touchTarget} onClick={() => setTemplateName(undefined)}>取消</button>
+                </div> : <div className="mail-copy__heading">
+                  <span className="editor-field__hint">切换只替换主题、正文和署名，收件人和附件不变。</span>
+                  {selectedTemplate && <button type="button" style={touchTarget} onClick={() => removeTemplate(selectedTemplate)}>删除模板</button>}
+                </div>}
+              </section>
               <label className="editor-field"><span>主题</span><input maxLength={200} required value={form.subject} onChange={(event) => changeField('subject', event.target.value)} /></label>
-              <label className="editor-field"><span>自我介绍正文</span><textarea rows={5} maxLength={4000} value={form.intro} onChange={(event) => changeField('intro', event.target.value)} /></label>
+              <label className="editor-field"><span>自我介绍正文</span><textarea rows={8} maxLength={4000} value={form.intro} onChange={(event) => changeField('intro', event.target.value)} /></label>
               <label className="editor-field"><span>署名</span><textarea rows={2} maxLength={1000} value={form.signature} onChange={(event) => changeField('signature', event.target.value)} /></label>
               <label className="editor-field"><span>附件名</span><input readOnly value={attachmentName} /></label>
             </> : <>
@@ -284,7 +355,7 @@ function EmailForm({ resume, previewRef, onClose, onSent, retryUntil }: Omit<Res
               <label className="editor-field"><span>验证码</span><input autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(event) => setCode(event.target.value)} /></label>
               <button disabled={!settings.senderEmail || changingSender || senderChanged || !/^\d{6}$/.test(code)} onClick={verifyCode} style={touchTarget} title="验证发件邮箱" type="button">{busy === 'verify' ? '验证中…' : '验证发件邮箱'}</button>
             </>}
-            <button disabled={!verified || !form.recipientEmail.trim() || !form.subject.trim()} style={touchTarget} title="将当前简历作为 PDF 附件发送" type="submit">{busy === 'delivery' ? '投递中…' : '确认投递'}</button>
+            <button disabled={!verified || templateName !== undefined || !form.recipientEmail.trim() || !form.subject.trim()} style={touchTarget} title="将当前简历作为 PDF 附件发送" type="submit">{busy === 'delivery' ? '投递中…' : '确认投递'}</button>
           </fieldset>
         </form>
       ) : !error ? <p role="status">正在加载邮箱设置…</p> : null}
