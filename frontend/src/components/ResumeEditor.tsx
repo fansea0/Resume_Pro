@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { getTargetJob } from '../api/targetJobs';
 import { uploadResumeAvatar } from '../api/uploads';
 import type {
@@ -39,6 +39,7 @@ interface ResumeEditorProps {
   /** 预览侧标题点击后由 app.tsx 投递的定位请求；编辑器只消费，不发出。 */
   locateRequest?: LocateRequest;
   resumeId?: number;
+  photoScope?: number;
   onBeforeAiRewrite?: (snapshot: ResumeDocument) => Promise<boolean>;
   onChange: (document: ResumeDocument) => void;
   /** 目标岗位卡片「开始 AI 面试」入口；由 app.tsx 决定配置弹窗与导航。 */
@@ -83,8 +84,15 @@ function AddSectionButton({ label, onClick }: { label: string; onClick: () => vo
   return <button aria-label={`添加${label}区块`} className="editor-add-section" onClick={onClick} title={`添加${label}区块`} type="button"><Icon name="add" /><span>{label}</span></button>;
 }
 
-function ResumePhotoField({ profile, resumeId, onChange }: { profile: ResumeProfile; resumeId?: number; onChange: (profile: ResumeProfile) => void }) {
+type ResumePhoto = Pick<ResumeProfile, 'avatarStorageKey' | 'avatarUrl'>;
+
+function ResumePhotoField({ profile, resumeId, onChange, onUpload }: { profile: ResumeProfile; resumeId?: number; onChange: (profile: ResumeProfile) => void; onUpload: (photo: ResumePhoto) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState('');
   const initial = profile.fullName.trim().slice(0, 1) || '简';
@@ -102,11 +110,11 @@ function ResumePhotoField({ profile, resumeId, onChange }: { profile: ResumeProf
     const avatarStorageKey = profile.avatarStorageKey || nextId();
     try {
       const { url } = await uploadResumeAvatar(file, avatarStorageKey, resumeId);
-      onChange({ ...profile, avatarStorageKey, avatarUrl: url });
+      if (active.current) onUpload({ avatarStorageKey, avatarUrl: url });
     } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : '头像上传失败，请稍后重试。');
+      if (active.current) setError(uploadError instanceof Error ? uploadError.message : '头像上传失败，请稍后重试。');
     } finally {
-      setIsUploading(false);
+      if (active.current) setIsUploading(false);
     }
   };
 
@@ -246,7 +254,7 @@ function mergeRewrite(section: RewriteableResumeSection, rewrite: RewriteContent
   return mergeExperienceRewrite(section, rewrite as ExperienceRewriteContent);
 }
 
-export function ResumeEditor({ document, locateRequest, resumeId, onBeforeAiRewrite, onChange, onStartInterview }: ResumeEditorProps) {
+export function ResumeEditor({ document, locateRequest, resumeId, photoScope = resumeId, onBeforeAiRewrite, onChange, onStartInterview }: ResumeEditorProps) {
   // 必须是稳定引用：hook 的依赖按引用比较，每次渲染新建会让 effect 反复重放。
   const rootRef = useRef<HTMLFormElement>(null);
   useLocateTarget(locateRequest, rootRef);
@@ -363,7 +371,16 @@ export function ResumeEditor({ document, locateRequest, resumeId, onBeforeAiRewr
       ref={rootRef}
     >
       <DetailsSection open title="基本信息">
-        <ResumePhotoField profile={document.profile} resumeId={resumeId} onChange={(profile) => onChange({ ...document, profile })} />
+        <ResumePhotoField
+          key={photoScope}
+          profile={document.profile}
+          resumeId={resumeId}
+          onChange={(profile) => onChange({ ...document, profile })}
+          onUpload={(photo) => {
+            const current = documentRef.current;
+            onChange({ ...current, profile: { ...current.profile, ...photo } });
+          }}
+        />
         <div className="editor-fields editor-fields--two">
           <Field label="姓名" value={document.profile.fullName} onChange={(value) => updateProfile('fullName', value)} />
           <Field label="求职方向" value={document.profile.headline} onChange={(value) => updateProfile('headline', value)} />

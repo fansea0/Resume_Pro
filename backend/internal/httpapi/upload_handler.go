@@ -87,7 +87,8 @@ func (h *uploadHandler) avatar(context *gin.Context) {
 		writeError(context, http.StatusInternalServerError, "could not store avatar image", err)
 		return
 	}
-	writeJSON(context, http.StatusCreated, map[string]string{"url": stored.URL})
+	// 保留文件路径，使用版本号让浏览器重新加载照片。
+	writeJSON(context, http.StatusCreated, map[string]string{"url": stored.URL + "?v=" + uuid.NewString()})
 }
 
 // optionalResumeID accepts the saved resume identity when an existing avatar

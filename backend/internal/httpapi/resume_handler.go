@@ -163,7 +163,19 @@ func validAvatarBinding(raw json.RawMessage, principal auth.Principal, storage f
 	if hasURL != hasKey {
 		return false
 	}
-	return !hasURL || storage == nil || document.Profile.AvatarURL == storage.PublicURL(avatarOwner(principal), document.Profile.AvatarStorageKey)
+	if !hasURL || storage == nil {
+		return true
+	}
+	baseURL := storage.PublicURL(avatarOwner(principal), document.Profile.AvatarStorageKey)
+	if document.Profile.AvatarURL == baseURL {
+		return true
+	}
+	version, ok := strings.CutPrefix(document.Profile.AvatarURL, baseURL+"?v=")
+	if !ok {
+		return false
+	}
+	parsed, err := uuid.Parse(version)
+	return err == nil && parsed.String() == version
 }
 
 func (h *resumeHandler) delete(ginCtx *gin.Context) {

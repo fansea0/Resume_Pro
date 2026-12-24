@@ -88,6 +88,7 @@ export default function App() {
     typeof window !== 'undefined' ? viewFromHistory(window.location.pathname, window.history.state) : 'gallery'
   ));
   const [selectedResumeId, setSelectedResumeId] = useState<number | null>(null);
+  const [photoScope, setPhotoScope] = useState(0);
   const [draftReadError, setDraftReadError] = useState(false);
   const [authState, setAuthState] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading');
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -236,8 +237,15 @@ export default function App() {
   const changeResumeForSession = (nextResume: typeof resume) => {
     if (sessionEpoch.current === renderedSessionEpoch) setResume(nextResume);
   };
+  const replaceEditorDocument = (nextResume: typeof resume) => {
+    if (sessionEpoch.current !== renderedSessionEpoch) return;
+    setPhotoScope((scope) => scope + 1);
+    setResume(nextResume);
+  };
   const changeSelectedResumeForSession = (id: number | null) => {
-    if (sessionEpoch.current === renderedSessionEpoch) setSelectedResumeId(id);
+    if (sessionEpoch.current !== renderedSessionEpoch) return;
+    if (id === null) setPhotoScope((scope) => scope + 1);
+    setSelectedResumeId(id);
   };
 
   const handleAuthenticated = async (nextUser: AuthUser) => {
@@ -357,8 +365,8 @@ export default function App() {
               </div>
               <span>当前模板：{currentTemplate?.name ?? resume.templateId}</span>
             </div>
-            <ResumeLibrary autosaveHandleRef={resumeAutosaveRef} document={resume} selectedId={selectedResumeId} onSelectedIdChange={changeSelectedResumeForSession} onChange={changeResumeForSession} onRestoreSample={() => changeResumeForSession(createSampleResumeDocument())} onSelect={changeResumeForSession} previewRef={previewRef} />
-            <ResumeEditor document={resume} locateRequest={locateRequest} resumeId={selectedResumeId ?? undefined} onBeforeAiRewrite={(snapshot) => resumeAutosaveRef.current?.flush(snapshot) ?? Promise.resolve(false)} onChange={changeResumeForSession} onStartInterview={handleStartInterview} />
+            <ResumeLibrary autosaveHandleRef={resumeAutosaveRef} document={resume} selectedId={selectedResumeId} onSelectedIdChange={changeSelectedResumeForSession} onChange={changeResumeForSession} onRestoreSample={() => replaceEditorDocument(createSampleResumeDocument())} onSelect={replaceEditorDocument} previewRef={previewRef} />
+            <ResumeEditor document={resume} locateRequest={locateRequest} resumeId={selectedResumeId ?? undefined} photoScope={photoScope} onBeforeAiRewrite={(snapshot) => resumeAutosaveRef.current?.flush(snapshot) ?? Promise.resolve(false)} onChange={changeResumeForSession} onStartInterview={handleStartInterview} />
           </aside>
           <ResumePreview document={resume} onLocate={handleLocate} ref={previewRef} />
         </div>
