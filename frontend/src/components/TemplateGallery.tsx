@@ -9,17 +9,12 @@ interface TemplateGalleryProps {
   replacementMode?: boolean;
   currentTemplateId?: TemplateId;
   onCancelReplacement?: () => void;
+  onManageTargetJobs: () => void;
 }
 
-export function TemplateGallery({ disabledTemplateIds = [], onSelect, replacementMode = false, currentTemplateId, onCancelReplacement }: TemplateGalleryProps) {
+export function TemplateGallery({ disabledTemplateIds = [], onSelect, replacementMode = false, currentTemplateId, onCancelReplacement, onManageTargetJobs }: TemplateGalleryProps) {
   const [aiGenerateOpen, setAiGenerateOpen] = useState(false);
   const disabled = new Set(disabledTemplateIds);
-
-  const manageTargetJobs = () => {
-    const state = { appView: 'targetJobs' };
-    window.history.pushState(state, '', '/target-jobs');
-    window.dispatchEvent(new PopStateEvent('popstate', { state }));
-  };
 
   return (
     <>
@@ -30,7 +25,7 @@ export function TemplateGallery({ disabledTemplateIds = [], onSelect, replacemen
           <h2 id="template-gallery-title">{replacementMode ? '替换简历模板' : '选择简历模板'}</h2>
           </div>
           <div className="template-gallery__actions">
-            {replacementMode ? <button onClick={onCancelReplacement} type="button">取消替换</button> : <><button onClick={manageTargetJobs} type="button">管理目标岗位</button><button onClick={() => setAiGenerateOpen(true)} type="button">AI 快速生成</button></>}
+            {replacementMode ? <button onClick={onCancelReplacement} type="button">取消替换</button> : <><button onClick={onManageTargetJobs} type="button">管理目标岗位</button><button onClick={() => setAiGenerateOpen(true)} type="button">AI 快速生成</button></>}
           </div>
         </div>
         <div className="template-gallery__grid">

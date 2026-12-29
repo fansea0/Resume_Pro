@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentUser, logout, type AuthUser } from './api/auth';
 import { onUnauthorized } from './api/client';
-import { createInterview, type Interview } from './api/interviews';
+import { createInterview, getInterview, type Interview } from './api/interviews';
 import { AuthScreen } from './components/AuthScreen';
 import { ResumeEditor } from './components/ResumeEditor';
 import { ResumeDrafts } from './components/ResumeDrafts';
@@ -17,7 +17,7 @@ import { InterviewConfigModal } from './components/InterviewConfigModal';
 import { InterviewHistory } from './components/InterviewHistory';
 import { InterviewReview } from './components/InterviewReview';
 import type { ResumeAutosaveHandle } from './hooks/useResumeAutosave';
-import { documentFromStored, type StoredResume } from './api/resumes';
+import { documentFromStored, listResumes, type StoredResume } from './api/resumes';
 import { getTemplateStatus } from './api/templates';
 import { templateRegistry } from './templates/registry';
 import { createSampleResumeDocument, type TemplateId } from './types/resume';
@@ -35,24 +35,45 @@ function NavIcon({ name }: { name: 'back' | 'grid' | 'folder' }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24">{paths[name]}</svg>;
 }
 
-function viewFromHistory(pathname: string, state: unknown): AppView {
-  if (pathname === '/target-jobs') return 'targetJobs';
-  if (pathname === '/interviews') return 'interviews';
-  if (pathname === '/agent-access') return 'agentAccess';
-  if (state && typeof state === 'object' && 'appView' in state) {
-    const candidate = (state as { appView?: unknown }).appView;
-    if (candidate === 'gallery' || candidate === 'drafts' || candidate === 'editor' || candidate === 'admin' || candidate === 'interviews' || candidate === 'agentAccess') {
-      return candidate;
+type AppRoute =
+  | { view: 'gallery' | 'drafts' | 'admin' | 'targetJobs' | 'agentAccess' }
+  | { view: 'editor'; resumeId: number | null }
+  | { view: 'interviews'; interviewId: number | null };
+
+function parseRoute(pathname: string): AppRoute {
+  const segments = pathname.split('/').filter(Boolean);
+  if (segments.length === 0) return { view: 'gallery' };
+  if (segments.length === 1) {
+    switch (segments[0]) {
+      case 'drafts': return { view: 'drafts' };
+      case 'editor': return { view: 'editor', resumeId: null };
+      case 'target-jobs': return { view: 'targetJobs' };
+      case 'interviews': return { view: 'interviews', interviewId: null };
+      case 'agent-access': return { view: 'agentAccess' };
+      case 'admin': return { view: 'admin' };
+      default: return { view: 'gallery' };
     }
   }
-  return 'gallery';
+  if (segments.length === 2 && /^[1-9]\d*$/.test(segments[1])) {
+    const id = Number(segments[1]);
+    if (Number.isSafeInteger(id)) {
+      if (segments[0] === 'editor') return { view: 'editor', resumeId: id };
+      if (segments[0] === 'interviews') return { view: 'interviews', interviewId: id };
+    }
+  }
+  return { view: 'gallery' };
 }
 
-function pathForView(view: AppView) {
-  if (view === 'targetJobs') return '/target-jobs';
-  if (view === 'interviews') return '/interviews';
-  if (view === 'agentAccess') return '/agent-access';
-  return '/';
+function pathForRoute(route: AppRoute) {
+  switch (route.view) {
+    case 'gallery': return '/';
+    case 'drafts': return '/drafts';
+    case 'targetJobs': return '/target-jobs';
+    case 'agentAccess': return '/agent-access';
+    case 'admin': return '/admin';
+    case 'editor': return route.resumeId == null ? '/editor' : `/editor/${route.resumeId}`;
+    case 'interviews': return route.interviewId == null ? '/interviews' : `/interviews/${route.interviewId}`;
+  }
 }
 
 export default function App() {
@@ -83,10 +104,11 @@ export default function App() {
     }
   }
 
-  const [resume, setResume] = useState(createSampleResumeDocument);
-  const [view, setView] = useState<AppView>(() => (
-    typeof window !== 'undefined' ? viewFromHistory(window.location.pathname, window.history.state) : 'gallery'
+  const [route, setRoute] = useState<AppRoute>(() => (
+    typeof window !== 'undefined' ? parseRoute(window.location.pathname) : { view: 'gallery' }
   ));
+  const view = route.view;
+  const [resume, setResume] = useState(createSampleResumeDocument);
   const [selectedResumeId, setSelectedResumeId] = useState<number | null>(null);
   const [photoScope, setPhotoScope] = useState(0);
   const [draftReadError, setDraftReadError] = useState(false);
@@ -100,6 +122,10 @@ export default function App() {
   const [interviewCreateError, setInterviewCreateError] = useState('');
   const [activeInterview, setActiveInterview] = useState<InterviewApiModel | null>(null);
   const [interviewMode, setInterviewMode] = useState<'chat' | 'review'>('chat');
+  const [editorRouteError, setEditorRouteError] = useState(false);
+  const [editorRouteRetry, setEditorRouteRetry] = useState(0);
+  const [interviewRouteError, setInterviewRouteError] = useState(false);
+  const [interviewRouteRetry, setInterviewRouteRetry] = useState(0);
   // 定位请求存在 state 里：无关重渲染拿到的是同一个对象引用，useLocateTarget 的 effect 不会重放。
   // 若改成每次渲染新建对象，用户每敲一个字编辑器都会被拽回被定位的区块。
   const [locateRequest, setLocateRequest] = useState<LocateRequest>();
@@ -113,6 +139,25 @@ export default function App() {
   // nonce 自增：连点同一目标时对象内容相同，靠引用变化让 effect 重放。
   const handleLocate = useCallback((target: LocateTarget) => {
     setLocateRequest({ ...target, nonce: ++locateNonce.current });
+  }, []);
+
+  const navigateTo = useCallback((next: AppRoute, options?: { replace?: boolean }) => {
+    const path = pathForRoute(next);
+    if (typeof window !== 'undefined') {
+      if (options?.replace) {
+        window.history.replaceState(null, '', path);
+      } else if (window.location.pathname !== path) {
+        window.history.pushState(null, '', path);
+      }
+    }
+    setRoute((current) => (pathForRoute(current) === path ? current : next));
+  }, []);
+
+  // 未知路径统一退回模板主页，避免刷新后停在无法识别的地址上。
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const normalized = pathForRoute(parseRoute(window.location.pathname));
+    if (window.location.pathname !== normalized) window.history.replaceState(null, '', normalized);
   }, []);
 
   const loadTemplateStatus = useCallback(async () => {
@@ -133,9 +178,6 @@ export default function App() {
 
   const resetTenantState = useCallback(() => {
     sessionEpoch.current += 1;
-    const nextView: AppView = window.location.pathname === '/target-jobs'
-      ? 'targetJobs'
-      : window.location.pathname === '/agent-access' ? 'agentAccess' : 'gallery';
     setResume(createSampleResumeDocument());
     setSelectedResumeId(null);
     setDraftReadError(false);
@@ -144,11 +186,11 @@ export default function App() {
     setInterviewCreating(false);
     setInterviewCreateError('');
     setActiveInterview(null);
+    setEditorRouteError(false);
+    setInterviewRouteError(false);
     // 定位请求必须跟租户状态一起清：编辑器带 key 重新挂载时 effect 会跑一次，
     // 残留请求会让下一个会话一进编辑器就被拽走并闪一次高亮。
     setLocateRequest(undefined);
-    setView(nextView);
-    window.history.replaceState({ appView: nextView }, '', pathForView(nextView));
   }, []);
 
   useEffect(() => {
@@ -185,9 +227,9 @@ export default function App() {
   }, [loadTemplateStatus, resetTenantState]);
 
   useEffect(() => {
-    const handlePopState = (event: PopStateEvent) => {
+    const handlePopState = () => {
       setDraftReadError(false);
-      setView(viewFromHistory(window.location.pathname, event.state));
+      setRoute(parseRoute(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -196,29 +238,21 @@ export default function App() {
   // 离开编辑器视图就丢弃未消费的定位请求。编辑器随视图切换卸载重挂载，useLocateTarget 的
   // effect 会在新实例挂载时再跑一次；残留请求会让用户刚进编辑器就被拽到一个他早已离开的
   // 目标并闪一次高亮（点区块标题 → 模板主页 → 选模板即可复现）。
-  // 放在这里而不是 navigateToView 里，是为了同时覆盖 navigateToView 与 popstate 两条切换路径。
+  // 放在这里而不是 navigateTo 里，是为了同时覆盖 navigateTo 与 popstate 两条切换路径。
   useEffect(() => {
     if (view !== 'editor') setLocateRequest(undefined);
   }, [view]);
-
-  const navigateToView = (nextView: AppView) => {
-    const path = pathForView(nextView);
-    if (window.location.pathname !== path || view !== nextView) {
-      window.history.pushState({ appView: nextView }, '', path);
-    }
-    setView(nextView);
-  };
 
   const selectTemplate = (templateId: typeof resume.templateId) => {
     if (templateReplacementMode) {
       setResume((current) => ({ ...current, templateId }));
       setTemplateReplacementMode(false);
-      navigateToView('editor');
+      navigateTo({ view: 'editor', resumeId: selectedResumeId });
       return;
     }
     setResume((current) => ({ ...current, templateId }));
     setSelectedResumeId(null);
-    navigateToView('editor');
+    navigateTo({ view: 'editor', resumeId: null });
   };
 
   const selectDraft = (draft: StoredResume) => {
@@ -226,10 +260,10 @@ export default function App() {
       setResume(documentFromStored(draft));
       setSelectedResumeId(draft.id);
       setDraftReadError(false);
-      navigateToView('editor');
+      navigateTo({ view: 'editor', resumeId: draft.id });
     } catch {
       setDraftReadError(true);
-      navigateToView('drafts');
+      navigateTo({ view: 'drafts' });
     }
   };
   const currentTemplate = templateRegistry.find((template) => template.id === resume.templateId);
@@ -246,7 +280,68 @@ export default function App() {
     if (sessionEpoch.current !== renderedSessionEpoch) return;
     if (id === null) setPhotoScope((scope) => scope + 1);
     setSelectedResumeId(id);
+    if (route.view === 'editor' && route.resumeId !== id) {
+      navigateTo({ view: 'editor', resumeId: id }, { replace: true });
+    }
   };
+
+  const routeResumeId = route.view === 'editor' ? route.resumeId : null;
+  const routeInterviewId = route.view === 'interviews' ? route.interviewId : null;
+  const editorRoutePending = routeResumeId !== null && selectedResumeId !== routeResumeId;
+  const interviewRoutePending = routeInterviewId !== null && activeInterview?.id !== routeInterviewId;
+
+  // 刷新 /editor/:id 时按地址里的 id 还原简历；只有内存里的选中 id 与地址不一致时才加载。
+  useEffect(() => {
+    if (authState !== 'authenticated' || routeResumeId === null || selectedResumeId === routeResumeId) return;
+    let active = true;
+    setEditorRouteError(false);
+    listResumes()
+      .then((items) => {
+        if (!active) return;
+        const found = items.find((item) => item.id === routeResumeId);
+        if (!found) {
+          setEditorRouteError(true);
+          return;
+        }
+        try {
+          const nextResume = documentFromStored(found);
+          setResume(nextResume);
+          setSelectedResumeId(found.id);
+          setPhotoScope((scope) => scope + 1);
+          setDraftReadError(false);
+        } catch {
+          setEditorRouteError(true);
+        }
+      })
+      .catch(() => {
+        if (active) setEditorRouteError(true);
+      });
+    return () => { active = false; };
+  }, [authState, routeResumeId, selectedResumeId, editorRouteRetry]);
+
+  // 刷新 /interviews/:id 时按 id 还原面试：进行中回到对话，已结束回到回顾。
+  useEffect(() => {
+    if (authState !== 'authenticated' || routeInterviewId === null || activeInterview?.id === routeInterviewId) return;
+    let active = true;
+    setInterviewRouteError(false);
+    getInterview(routeInterviewId)
+      .then((interview) => {
+        if (!active) return;
+        setActiveInterview(interview);
+        setInterviewMode(interview.status === 'active' ? 'chat' : 'review');
+      })
+      .catch(() => {
+        if (active) setInterviewRouteError(true);
+      });
+    return () => { active = false; };
+  }, [authState, routeInterviewId, activeInterview?.id, interviewRouteRetry]);
+
+  // 非管理员直接访问 /admin 时退回模板主页，避免停在空白页。
+  useEffect(() => {
+    if (authState === 'authenticated' && route.view === 'admin' && !user?.isAdmin) {
+      navigateTo({ view: 'gallery' }, { replace: true });
+    }
+  }, [authState, navigateTo, route.view, user?.isAdmin]);
 
   const handleAuthenticated = async (nextUser: AuthUser) => {
     if (!(await loadTemplateStatus()) || !isMounted.current) return;
@@ -264,6 +359,7 @@ export default function App() {
       setUser(null);
       setAuthState('unauthenticated');
       resetTenantState();
+      navigateTo({ view: 'gallery' }, { replace: true });
     }
   };
 
@@ -291,7 +387,7 @@ export default function App() {
       setActiveInterview(result.interview);
       setInterviewMode('chat');
       setInterviewStart(null);
-      navigateToView('interviews');
+      navigateTo({ view: 'interviews', interviewId: result.interview.id });
     } catch (error) {
       if (sessionEpoch.current !== sessionAtConfirm) return;
       setInterviewCreateError(error instanceof Error && error.name === 'ApiError' ? error.message : '创建面试失败，请稍后重试。');
@@ -311,6 +407,17 @@ export default function App() {
     setInterviewMode('review');
   };
 
+  const handleOpenInterview = (interview: InterviewApiModel) => {
+    setActiveInterview(interview);
+    setInterviewMode(interview.status === 'active' ? 'chat' : 'review');
+    navigateTo({ view: 'interviews', interviewId: interview.id });
+  };
+
+  const handleExitInterview = () => {
+    setActiveInterview(null);
+    navigateTo({ view: 'interviews', interviewId: null }, { replace: true });
+  };
+
   if (authState === 'unauthenticated') {
     return <main className="app-shell"><AuthScreen onAuthenticated={handleAuthenticated} /></main>;
   }
@@ -321,56 +428,82 @@ export default function App() {
         <div className="app-header__brand"><h1>简历生成器</h1><p>专业表达，从清晰开始。</p></div>
         <div className="app-header__actions">
           <nav aria-label="主要导航" className="app-navigation">
-            <button aria-current={view === 'gallery' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('gallery'); }} type="button">模板主页</button>
-            <button aria-current={view === 'drafts' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('drafts'); }} type="button">我的草稿</button>
-            <button aria-current={view === 'targetJobs' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('targetJobs'); }} type="button">目标岗位</button>
-            <button aria-current={view === 'interviews' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('interviews'); }} type="button">AI 面试</button>
-            <button aria-current={view === 'agentAccess' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('agentAccess'); }} type="button">Agent 授权</button>
-            {user?.isAdmin && <button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateToView('admin'); }} type="button">后台管理</button>}
+            <button aria-current={view === 'gallery' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'gallery' }); }} type="button">模板主页</button>
+            <button aria-current={view === 'drafts' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'drafts' }); }} type="button">我的草稿</button>
+            <button aria-current={view === 'targetJobs' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'targetJobs' }); }} type="button">目标岗位</button>
+            <button aria-current={view === 'interviews' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'interviews', interviewId: null }); }} type="button">AI 面试</button>
+            <button aria-current={view === 'agentAccess' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'agentAccess' }); }} type="button">Agent 授权</button>
+            {user?.isAdmin && <button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'admin' }); }} type="button">后台管理</button>}
           </nav>
           <div className="account-menu"><span className="account-menu__email">{user?.email}</span><button onClick={handleLogout} type="button">退出登录</button></div>
         </div>
       </header>
       {view === 'gallery' ? (
-        <TemplateGallery currentTemplateId={resume.templateId} disabledTemplateIds={disabledTemplateIds} onCancelReplacement={() => { setTemplateReplacementMode(false); navigateToView('editor'); }} onSelect={selectTemplate} replacementMode={templateReplacementMode} />
+        <TemplateGallery currentTemplateId={resume.templateId} disabledTemplateIds={disabledTemplateIds} onCancelReplacement={() => { setTemplateReplacementMode(false); navigateTo({ view: 'editor', resumeId: selectedResumeId }); }} onManageTargetJobs={() => { setDraftReadError(false); navigateTo({ view: 'targetJobs' }); }} onSelect={selectTemplate} replacementMode={templateReplacementMode} />
       ) : view === 'targetJobs' ? (
         <TargetJobsPage onModalOpenChange={setTargetJobsModalOpen} />
       ) : view === 'agentAccess' ? (
         <AgentAccessPage />
       ) : view === 'interviews' ? (
-        activeInterview ? (
-          interviewMode === 'chat' ? (
-            <InterviewChat interview={activeInterview} onExit={() => setActiveInterview(null)} onFinished={handleInterviewFinished} />
-          ) : (
-            <InterviewReview interview={activeInterview} onBack={() => setActiveInterview(null)} />
-          )
+        routeInterviewId !== null ? (
+          interviewRoutePending ? (
+            interviewRouteError ? (
+              <section className="route-error" role="alert">
+                <p>无法加载该面试记录，可能不存在或已被删除。</p>
+                <div className="route-error__actions">
+                  <button onClick={() => { setInterviewRouteError(false); setInterviewRouteRetry((count) => count + 1); }} type="button">重试</button>
+                  <button onClick={() => navigateTo({ view: 'interviews', interviewId: null }, { replace: true })} type="button">返回面试列表</button>
+                </div>
+              </section>
+            ) : (
+              <p aria-live="polite" role="status">正在加载面试…</p>
+            )
+          ) : activeInterview && interviewMode === 'chat' ? (
+            <InterviewChat interview={activeInterview} onExit={handleExitInterview} onFinished={handleInterviewFinished} />
+          ) : activeInterview ? (
+            <InterviewReview interview={activeInterview} onBack={handleExitInterview} />
+          ) : null
         ) : (
-          <InterviewHistory onOpen={(interview) => { setActiveInterview(interview); setInterviewMode(interview.status === 'active' ? 'chat' : 'review'); }} onStart={() => navigateToView('targetJobs')} />
+          <InterviewHistory onOpen={handleOpenInterview} onStart={() => navigateTo({ view: 'targetJobs' })} />
         )
       ) : view === 'drafts' ? (
         <>
           {draftReadError && <p className="resume-library__error" role="alert">无法读取该简历内容。</p>}
-          <ResumeDrafts onCreate={() => { setResume(createSampleResumeDocument()); setSelectedResumeId(null); setDraftReadError(false); navigateToView('gallery'); }} onSelect={selectDraft} />
+          <ResumeDrafts onCreate={() => { setResume(createSampleResumeDocument()); setSelectedResumeId(null); setDraftReadError(false); navigateTo({ view: 'gallery' }); }} onSelect={selectDraft} />
         </>
-      ) : view === 'admin' && user?.isAdmin ? (
-        <TemplateAdmin onDisabledTemplateIdsChange={setDisabledTemplateIds} />
-      ) : (
-        <div className="resume-workspace" key={renderedSessionEpoch}>
-          <aside className="resume-workspace__editor">
-            <div className="editor-navigation">
-              <div>
-                <button aria-label="返回模板主页" onClick={() => { setDraftReadError(false); navigateToView('gallery'); }} title="返回模板主页" type="button"><NavIcon name="back" /></button>
-                <button className="editor-navigation__secondary" onClick={() => { setTemplateReplacementMode(true); navigateToView('gallery'); }} type="button"><NavIcon name="grid" />更换模板</button>
-                <button className="editor-navigation__secondary" onClick={() => { setDraftReadError(false); navigateToView('drafts'); }} type="button"><NavIcon name="folder" />我的草稿</button>
+      ) : view === 'admin' ? (
+        user?.isAdmin ? <TemplateAdmin onDisabledTemplateIdsChange={setDisabledTemplateIds} /> : null
+      ) : view === 'editor' ? (
+        editorRoutePending ? (
+          editorRouteError ? (
+            <section className="route-error" role="alert">
+              <p>无法加载该简历，可能不存在或已被删除。</p>
+              <div className="route-error__actions">
+                <button onClick={() => { setEditorRouteError(false); setEditorRouteRetry((count) => count + 1); }} type="button">重试</button>
+                <button onClick={() => navigateTo({ view: 'drafts' }, { replace: true })} type="button">返回我的草稿</button>
               </div>
-              <span>当前模板：{currentTemplate?.name ?? resume.templateId}</span>
-            </div>
-            <ResumeLibrary autosaveHandleRef={resumeAutosaveRef} document={resume} selectedId={selectedResumeId} onSelectedIdChange={changeSelectedResumeForSession} onChange={changeResumeForSession} onRestoreSample={() => replaceEditorDocument(createSampleResumeDocument())} onSelect={replaceEditorDocument} previewRef={previewRef} />
-            <ResumeEditor document={resume} locateRequest={locateRequest} resumeId={selectedResumeId ?? undefined} photoScope={photoScope} onBeforeAiRewrite={(snapshot) => resumeAutosaveRef.current?.flush(snapshot) ?? Promise.resolve(false)} onChange={changeResumeForSession} onStartInterview={handleStartInterview} />
-          </aside>
-          <ResumePreview document={resume} onLocate={handleLocate} ref={previewRef} />
-        </div>
-      )}
+            </section>
+          ) : (
+            <p aria-live="polite" role="status">正在加载简历…</p>
+          )
+        ) : (
+          <div className="resume-workspace" key={renderedSessionEpoch}>
+            <aside className="resume-workspace__editor">
+              <div className="editor-navigation">
+                <div>
+                  <button aria-label="返回模板主页" onClick={() => { setDraftReadError(false); navigateTo({ view: 'gallery' }); }} title="返回模板主页" type="button"><NavIcon name="back" /></button>
+                  <button className="editor-navigation__secondary" onClick={() => { setTemplateReplacementMode(true); navigateTo({ view: 'gallery' }); }} type="button"><NavIcon name="grid" />更换模板</button>
+                  <button className="editor-navigation__secondary" onClick={() => { setDraftReadError(false); navigateTo({ view: 'drafts' }); }} type="button"><NavIcon name="folder" />我的草稿</button>
+                </div>
+                <span>当前模板：{currentTemplate?.name ?? resume.templateId}</span>
+              </div>
+              <ResumeLibrary autosaveHandleRef={resumeAutosaveRef} document={resume} selectedId={selectedResumeId} onSelectedIdChange={changeSelectedResumeForSession} onChange={changeResumeForSession} onRestoreSample={() => replaceEditorDocument(createSampleResumeDocument())} onSelect={replaceEditorDocument} previewRef={previewRef} />
+              <ResumeEditor document={resume} locateRequest={locateRequest} resumeId={selectedResumeId ?? undefined} photoScope={photoScope} onBeforeAiRewrite={(snapshot) => resumeAutosaveRef.current?.flush(snapshot) ?? Promise.resolve(false)} onChange={changeResumeForSession} onStartInterview={handleStartInterview} />
+            </aside>
+            <ResumePreview document={resume} onLocate={handleLocate} ref={previewRef} />
+          </div>
+        )
+      ) : null}
       {interviewStart && (
         <InterviewConfigModal
           error={interviewCreateError}

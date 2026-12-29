@@ -1118,3 +1118,7 @@ body { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .agent-access__header-mark, .agent-access__header-mark svg { transform: none; }
 }
+
+.route-error { background: #fff5f5; border: 1px solid #ffd6d6; border-radius: 12px; color: #8a1f1f; display: grid; gap: .75rem; margin: 1.5rem auto; max-width: 32rem; padding: 1.25rem; }
+.route-error p { margin: 0; }
+.route-error__actions { display: flex; flex-wrap: wrap; gap: .5rem; }
