@@ -148,7 +148,7 @@ export function TargetJobCard({ targetJob, targetJobId, targetJobStatus, onChang
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="2.5" /><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" /></svg>
         </div>
         <div>
-          <p className="target-job-card__eyebrow">AI WRITING CONTEXT</p>
+          <p className="target-job-card__eyebrow">AI 写作上下文</p>
           <h2 id={headingId}>目标岗位</h2>
         </div>
       </div>

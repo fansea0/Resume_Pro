@@ -50,7 +50,7 @@ export function TemplateAdmin({ onDisabledTemplateIdsChange }: TemplateAdminProp
   return (
     <section aria-labelledby="template-admin-title" className="template-admin">
       <div className="template-admin__heading">
-        <p className="template-gallery__eyebrow">ADMINISTRATION</p>
+        <p className="template-gallery__eyebrow">后台管理</p>
         <h2 id="template-admin-title">模板管理</h2>
         <p>禁用后模板不会再出现在用户的模板主页；已保存的简历不受影响。</p>
       </div>

@@ -186,7 +186,7 @@ export function TargetJobPicker({ open, onClose, onSelect, returnFocusRef, selec
       >
         <div className="target-job-dialog__heading">
           <div>
-            <p className="target-jobs__eyebrow">RESUME DIRECTION</p>
+            <p className="target-jobs__eyebrow">投递方向</p>
             <h3 id={titleId} ref={titleRef} tabIndex={-1}>{mode === 'list' ? '选择目标岗位' : '新建并选择目标岗位'}</h3>
           </div>
           <button aria-label="关闭目标岗位选择器" disabled={saving} onClick={close} title="关闭" type="button">×</button>

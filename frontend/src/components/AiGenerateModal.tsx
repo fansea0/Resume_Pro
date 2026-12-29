@@ -387,7 +387,7 @@ export function AiGenerateModal({ open, onClose, onCreated }: AiGenerateModalPro
         >
           <header className="ai-generate-modal__header">
             <div>
-              <p>AI RESUME DRAFT</p>
+              <p>AI 简历草稿</p>
               <h2 id={titleId}>AI 快速生成</h2>
             </div>
             <button

@@ -64,6 +64,11 @@ export function InterviewHistory({ onOpen, onStart }: InterviewHistoryProps) {
 
   return (
     <section aria-label="AI 面试记录" className="interview-history">
+      <header className="interview-history__header">
+        <p className="interview-history__eyebrow">模拟面试</p>
+        <h2>AI 面试</h2>
+        <p>继续未完成的练习，或回看每一场面试的评分与复盘。</p>
+      </header>
       {active ? (
         <div className="interview-history__banner">
           <div>

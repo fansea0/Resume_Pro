@@ -419,13 +419,21 @@ export default function App() {
   };
 
   if (authState === 'unauthenticated') {
-    return <main className="app-shell"><AuthScreen onAuthenticated={handleAuthenticated} /></main>;
+    return <main className="app-shell app-shell--auth"><AuthScreen onAuthenticated={handleAuthenticated} /></main>;
   }
 
   return (
     <main {...(targetJobsModalOpen ? { 'aria-hidden': true, inert: '' } : {})} className="app-shell">
       <header className="app-header">
-        <div className="app-header__brand"><h1>简历生成器</h1><p>专业表达，从清晰开始。</p></div>
+        <div className="app-header__brand">
+          <span aria-hidden="true" className="app-header__mark">
+            <svg fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24">
+              <path d="M5 10V5h5M19 14v5h-5" />
+              <rect fill="var(--seal, #D9482B)" height="7" rx="1.2" stroke="none" width="7" x="8.5" y="8.5" />
+            </svg>
+          </span>
+          <div className="app-header__brand-copy"><h1>简历生成器</h1><p>个人简历工作台</p></div>
+        </div>
         <div className="app-header__actions">
           <nav aria-label="主要导航" className="app-navigation">
             <button aria-current={view === 'gallery' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'gallery' }); }} type="button">模板主页</button>
@@ -435,7 +443,11 @@ export default function App() {
             <button aria-current={view === 'agentAccess' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'agentAccess' }); }} type="button">Agent 授权</button>
             {user?.isAdmin && <button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => { setDraftReadError(false); navigateTo({ view: 'admin' }); }} type="button">后台管理</button>}
           </nav>
-          <div className="account-menu"><span className="account-menu__email">{user?.email}</span><button onClick={handleLogout} type="button">退出登录</button></div>
+          <div className="account-menu">
+            <span aria-hidden="true" className="account-menu__avatar">{(user?.email ?? '?').slice(0, 1)}</span>
+            <span className="account-menu__email" title={user?.email}>{user?.email}</span>
+            <button onClick={handleLogout} type="button">退出登录</button>
+          </div>
         </div>
       </header>
       {view === 'gallery' ? (

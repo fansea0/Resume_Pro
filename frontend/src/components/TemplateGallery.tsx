@@ -21,7 +21,7 @@ export function TemplateGallery({ disabledTemplateIds = [], onSelect, replacemen
       <section className="template-gallery" aria-labelledby="template-gallery-title">
         <div className="template-gallery__heading">
           <div>
-            <p className="template-gallery__eyebrow">RESUME TEMPLATES</p>
+            <p className="template-gallery__eyebrow">模板库</p>
           <h2 id="template-gallery-title">{replacementMode ? '替换简历模板' : '选择简历模板'}</h2>
           </div>
           <div className="template-gallery__actions">

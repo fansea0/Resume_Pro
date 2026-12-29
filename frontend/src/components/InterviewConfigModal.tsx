@@ -148,7 +148,7 @@ export function InterviewConfigModal({ error, onCancel, onConfirm, submitting, t
       <div aria-labelledby={titleId} aria-modal="true" className={`interview-dialog${submitting ? ' interview-dialog--busy' : ''}`} ref={dialogRef} role="dialog">
         <div className="interview-dialog__heading">
           <div>
-            <p className="interview-dialog__eyebrow">AI MOCK INTERVIEW</p>
+            <p className="interview-dialog__eyebrow">模拟面试</p>
             <h3 id={titleId}>开始 AI 面试</h3>
           </div>
           <button aria-label="关闭" disabled={submitting} onClick={onCancel} type="button">×</button>

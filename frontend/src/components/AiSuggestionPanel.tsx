@@ -536,7 +536,7 @@ export function AiSuggestionPanel<T extends RewriteableSectionType>({
       >
         <header className="ai-suggestion-panel__header">
           <div>
-            <p>AI RESUME DIAGNOSIS</p>
+            <p>AI 简历诊断</p>
             <h2 id={titleId}>AI 诊断与润色</h2>
           </div>
           <button aria-label="关闭 AI 润色建议" onClick={closePanel} ref={closeButtonRef} title="关闭" type="button">×</button>

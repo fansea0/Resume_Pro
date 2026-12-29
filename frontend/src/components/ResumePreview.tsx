@@ -136,6 +136,10 @@ export const ResumePreview = forwardRef<ResumePreviewHandle, ResumePreviewProps>
         <div className="resume-preview__source" ref={sourceRef}><Renderer document={document} onLocate={onLocate} /></div>
         <div className="resume-preview__measure" ref={measureRef} />
       </div>
+      <div aria-hidden="true" className="resume-preview__chrome">
+        <span className="resume-preview__chrome-label"><i />实时预览</span>
+        <span className="resume-preview__chrome-meta">A4 · 210 × 297 mm</span>
+      </div>
       <div className="resume-preview__viewport" ref={viewportRef}>
         <div className="resume-preview__pages" ref={pagesRef} onClick={handleLocate} />
       </div>

@@ -87,12 +87,12 @@ function TargetJobForm({ editingTarget, input, error, saving, onCancel, onChange
       <div aria-labelledby="target-job-dialog-title" aria-modal="true" className="target-job-dialog" ref={dialogRef} role="dialog">
         <div className="target-job-dialog__heading">
           <div>
-            <p className="target-jobs__eyebrow">JOB BRIEF</p>
+            <p className="target-jobs__eyebrow">岗位简报</p>
             <h3 id="target-job-dialog-title">{title}</h3>
           </div>
           <button aria-label="关闭" disabled={saving} onClick={onCancel} type="button">×</button>
         </div>
-        <p className="target-job-dialog__guidance">不知道公司 / 职位也能保存——requirements 是 AI 润色的核心依据</p>
+        <p className="target-job-dialog__guidance">公司或职位可以不填，岗位要求会作为 AI 润色的核心依据。</p>
         <form className="target-job-form" noValidate onSubmit={onSubmit}>
           <div className="target-job-form__optional-fields">
             <label>
@@ -271,7 +271,7 @@ export function TargetJobsPage({ onModalOpenChange }: TargetJobsPageProps = {}) 
       <div className="target-jobs__background">
         <div className="target-jobs__header">
           <div>
-            <p className="target-jobs__eyebrow">AI WRITING CONTEXT</p>
+            <p className="target-jobs__eyebrow">岗位上下文</p>
             <h2 id="target-jobs-title">目标岗位</h2>
             <p>保存岗位要求，让 AI 润色更贴近你的求职方向。</p>
           </div>

@@ -281,7 +281,7 @@ export function AgentAccessPage() {
     <section aria-labelledby="agent-access-title" className="agent-access">
       <header className="agent-access__header">
         <div>
-          <p className="agent-access__eyebrow">AGENT CREDENTIALS</p>
+          <p className="agent-access__eyebrow">Agent 接入</p>
           <h2 id="agent-access-title">Agent 授权</h2>
           <p>创建最小权限密钥，并追踪 Agent 的访问记录。</p>
         </div>
@@ -296,7 +296,7 @@ export function AgentAccessPage() {
             <section aria-labelledby="agent-secret-title" className="agent-secret" role="region">
               <div className="agent-secret__heading">
                 <div>
-                  <p className="agent-secret__eyebrow">ONE-TIME SECRET</p>
+                  <p className="agent-secret__eyebrow">一次性密钥</p>
                   <h3 id="agent-secret-title" ref={secretHeadingRef} tabIndex={-1}>密钥已创建</h3>
                 </div>
                 <button onClick={() => setOneTimeSecret(null)} type="button">我已保存，关闭</button>
@@ -315,7 +315,7 @@ export function AgentAccessPage() {
           <section aria-labelledby="agent-create-title" className="agent-panel agent-create">
             <div className="agent-panel__heading">
               <div>
-                <p className="agent-panel__eyebrow">NEW CREDENTIAL</p>
+                <p className="agent-panel__eyebrow">新建密钥</p>
                 <h3 id="agent-create-title">创建密钥</h3>
               </div>
               <KeyIcon />
@@ -374,7 +374,7 @@ export function AgentAccessPage() {
           <section aria-labelledby="agent-keys-title" className="agent-panel agent-keys">
             <div className="agent-panel__heading">
               <div>
-                <p className="agent-panel__eyebrow">CREDENTIALS</p>
+                <p className="agent-panel__eyebrow">授权密钥</p>
                 <h3 id="agent-keys-title">授权密钥 <span>{keys.length}</span></h3>
               </div>
               <button aria-label="刷新授权密钥" className="agent-icon-button" disabled={keysLoading} onClick={() => void loadKeys()} title="刷新授权密钥" type="button">
@@ -438,7 +438,7 @@ export function AgentAccessPage() {
         <section aria-labelledby="agent-audit-title" className="agent-panel agent-audit">
           <div className="agent-panel__heading">
             <div>
-              <p className="agent-panel__eyebrow">ACCESS TRAIL</p>
+              <p className="agent-panel__eyebrow">访问记录</p>
               <h3 id="agent-audit-title">审计记录</h3>
             </div>
             <button aria-label="刷新审计记录" className="agent-icon-button" disabled={auditLoading} onClick={() => void loadAudit()} title="刷新审计记录" type="button">
